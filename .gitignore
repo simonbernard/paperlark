@@ -1,0 +1,19 @@
+# Environment and local data
+.env
+.env.*
+!.env.example
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Node / Vite
+node_modules/
+dist/
+
+# OS / editor
+.DS_Store

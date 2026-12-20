@@ -1,0 +1,28 @@
+# Im Container hört Caddy auf Port 80. TLS übernimmt ein vorgeschalteter Proxy
+# oder man ersetzt ":80" durch die eigene Domain (dann holt Caddy selbst Zertifikate).
+:80 {
+	# Große Uploads (Fotos, Videos) nicht begrenzen
+	request_body {
+		max_size 0
+	}
+
+	handle /api/* {
+		reverse_proxy app:8000
+	}
+
+	handle /dav/* {
+		reverse_proxy app:8000 {
+			flush_interval -1
+			transport http {
+				read_timeout 1h
+				write_timeout 1h
+			}
+		}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

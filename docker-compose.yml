@@ -1,0 +1,79 @@
+# Paperlark: Entwicklungs- und Betriebs-Stack
+#
+# Grundstack:            docker compose up -d
+# mit lokalem Modell:    docker compose --profile local-ai up -d
+
+services:
+  proxy:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile      # Caddy + statischer Frontend-Build
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    depends_on:
+      - app
+    restart: unless-stopped
+
+  app:
+    build:
+      context: ./backend
+    command: ["uvicorn", "paperlark.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-paperlark}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-paperlark}
+      DATA_DIR: /data
+    volumes:
+      - ${DATA_PATH:-./data}:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ./backend
+    command: ["python", "-m", "paperlark.worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-paperlark}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-paperlark}
+      DATA_DIR: /data
+    volumes:
+      - ${DATA_PATH:-./data}:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-paperlark}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-paperlark}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-paperlark}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # --- Optional: lokales Modell (Nvidia-GPU; für AMD/Apple siehe docs) ---
+  ollama:
+    image: ollama/ollama
+    profiles: ["local-ai"]
+    volumes:
+      - models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  models:
