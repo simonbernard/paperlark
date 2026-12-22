@@ -1,7 +1,7 @@
 # Paperlark: Entwicklungs- und Betriebs-Stack
 #
 # Grundstack:            docker compose up -d
-# mit lokalem Modell:    docker compose --profile local-ai up -d
+# mit lokalem Modell:    docker compose --profile local-ai-cpu up -d
 
 services:
   proxy:
@@ -9,7 +9,7 @@ services:
       context: .
       dockerfile: frontend/Dockerfile      # Caddy + statischer Frontend-Build
     ports:
-      - "${HTTP_PORT:-8080}:80"
+      - "127.0.0.1:${HTTP_PORT:-8080}:80"
     depends_on:
       - app
     restart: unless-stopped
@@ -22,11 +22,20 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-paperlark}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-paperlark}
       DATA_DIR: /data
+      VISION_URL: ${VISION_URL:-http://ollama-cpu:11434}
+      VISION_MODEL: ${VISION_MODEL:-qwen3.5:9b}
+      TEXT_MODEL: ${TEXT_MODEL:-qwen3.5:9b}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
     volumes:
       - ${DATA_PATH:-./data}:/data
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   worker:
@@ -37,10 +46,16 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-paperlark}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-paperlark}
       DATA_DIR: /data
+      VISION_URL: ${VISION_URL:-http://ollama-cpu:11434}
+      VISION_MODEL: ${VISION_MODEL:-qwen3.5:9b}
+      TEXT_MODEL: ${TEXT_MODEL:-qwen3.5:9b}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
     volumes:
       - ${DATA_PATH:-./data}:/data
     depends_on:
       db:
+        condition: service_healthy
+      app:
         condition: service_healthy
     restart: unless-stopped
 
@@ -59,20 +74,33 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # --- Optional: lokales Modell (Nvidia-GPU; für AMD/Apple siehe docs) ---
-  ollama:
+  # Optionales lokales Modell (CPU)
+  ollama-cpu:
     image: ollama/ollama
-    profiles: ["local-ai"]
+    profiles: ["local-ai-cpu"]
     volumes:
       - models:/root/.ollama
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
+
+  ollama-pull:
+    image: ollama/ollama
+    profiles: ["local-ai-cpu"]
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        ollama pull ${VISION_MODEL:-qwen3.5:9b}
+        && ollama pull ${TEXT_MODEL:-qwen3.5:9b}
+        && ollama pull ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
+    environment:
+      OLLAMA_HOST: http://ollama-cpu:11434
+    depends_on:
+      ollama-cpu:
+        condition: service_healthy
 
 volumes:
   pgdata:

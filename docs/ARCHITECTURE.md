@@ -1,203 +1,403 @@
 # Architektur: Paperlark
 
-> Arbeitstitel. KI-gestütztes Dokumenten- und Fotoarchiv für zu Hause, Open Source.
-> Status: Entwurf v0.1. Dieses Dokument hält die bisherigen Entscheidungen fest und markiert offene Punkte.
+> Architekturentwurf für ein KI-gestütztes Dokumenten- und Fotoarchiv zu Hause.
+> Der Abschnitt „Aktueller Stand“ beschreibt Implementiertes; alle weiteren
+> Abschnitte beschreiben das Ziel oder ausdrücklich offene Entscheidungen.
+> Die umsetzbaren Schritte stehen im [Implementierungsplan](IMPLEMENTATION.md).
 
-## 1. Ziel
+## 1. Ziel und Grundsätze
 
-Dateien (Scans, PDFs, Office-Dokumente, Fotos) werden einfach in eine Inbox geworfen, zum Beispiel automatisch per FolderSync vom Smartphone. Das System liest sie, beschreibt und verschlagwortet sie mit einem frei wählbaren LLM, legt sie in einer automatisch erzeugten, vom Nutzer anpassbaren Ordnerstruktur ab und macht alles über eine Weboberfläche per Volltext- und Bedeutungssuche auffindbar.
+Dokumente und Fotos gelangen per Web-Upload oder künftig über einen
+Desktop-Client in die Hintergrundverarbeitung und werden mit möglichst wenig manueller Arbeit
+abgelegt. Eine Oberfläche zeigt den Verarbeitungsstand, Einsortierungen,
+nötige Freigaben und das Archiv. Ein eigener Desktop-Client soll später lokale
+Dateien synchronisieren und eine Schnellsuche anbieten. Volltext- und
+Bedeutungssuche sowie Fragen mit überprüfbaren Quellen sind vorgesehen.
 
-**Nicht-Ziele der ersten Version:** Bearbeiten von Dokumenten im Browser, Gesichtserkennung, Mehrmandantenbetrieb für viele Haushalte, Kalender und Kontakte (Phase 3).
+- **Zuhause zuerst:** Docker Compose, PostgreSQL und optional lokale Modelle;
+  keine verpflichtende externe Suche oder zusätzliche Queue.
+- **Originalbytes erhalten:** Im Hash-Archiv gespeicherte Inhalte sind
+  unveränderlich. Eingänge werden erst nach erfolgreicher, überprüfter
+  Archivierung aus dem Upload-Bereich entfernt. Eine Nutzerbearbeitung ersetzt den
+  aktuellen Inhalt; Versionshistorie ist nicht vorgesehen.
+- **Generisch erfassen, später spezifisch suchen:** Die Indizierung soll keine
+  vollständige Liste zukünftiger Fragen oder Kategorien voraussetzen.
+- **Automatisieren, aber nichts Ungeprüftes erfinden:** Das Modell schlägt eine
+  Ablage für neue Dateien vor. Die Grenze zwischen automatischer Anlage und
+  erforderlicher Bestätigung neuer Ordner ist noch festzulegen; Fehler und
+  Unsicherheit sind sichtbar.
+- **Reproduzierbarkeit:** Abgeleitete Daten tragen Herkunft und Version und
+  können erneut erzeugt werden. Modellantworten und Dokumentinhalte sind
+  unzuverlässige Eingaben, keine Anweisungen an das System.
+- **Ordner sind keine Zugriffsrechte.** Zugriffsschutz muss separat erfolgen.
 
-## 2. Grundprinzipien
+## 2. Aktueller Stand
 
-1. **Zuhause zuerst.** Ein `docker compose up` genügt. Wenige Container, keine Redis-, Elasticsearch- oder Kubernetes-Pflicht.
-2. **Eigenes Modell.** Jeder verbindet seinen eigenen OpenAI-kompatiblen Endpoint (lokal oder Cloud). Optional liefert ein Compose-Profil ein lokales Modell mit.
-3. **Dateien sind unveränderlich, die Ordnerstruktur ist virtuell.** Originale liegen flach und nach Inhalts-Hash benannt. Pfade, Titel und Ordner stehen in der Datenbank und lassen sich beliebig umbauen.
-4. **Das Archiv ist ohne uns rekonstruierbar.** Neben jeder Datei liegt eine Sidecar-JSON mit allen Metadaten. Ein Export-Befehl erzeugt eine echte, lesbare Ordnerstruktur.
-5. **LLM-Ausgaben sind nicht vertrauenswürdig.** Alles, was aus Dokumentinhalt oder Modellantwort kommt, wird validiert, bereinigt und hat keine Rechte.
-6. **Nichts geht verloren, nichts wird geraten.** Unsichere Zuordnungen landen in einer Prüf-Warteschlange. Löschen heißt Papierkorb.
+Der Stand ist ein lokaler Entwicklungsstack, keine produktionsreife,
+authentifizierte Anwendung:
 
-## 3. Überblick
+- Compose startet Proxy, FastAPI-App, PostgreSQL und Worker; ein Ollama-Profil
+  ist optional. Der Proxy ist an `localhost` gebunden. API und Worker verwenden
+  dasselbe Backend-Image mit unterschiedlichen Startbefehlen.
+- Die API führt Alembic-Migrationen beim Start aus; der Worker wartet auf das
+  aktuelle Schema. PostgreSQL dient als Job-Queue mit Leases, begrenzten
+  Wiederholungen und Wiederaufnahme.
+- Die frühere Inbox-Fotopipeline ist entfernt; ihre Bildanalyse ist in
+  Stufe 5 der neuen Pipeline aufgegangen. Dateien gelangen nur noch über den
+  Upload ins System.
+- Die einfache Oberfläche zeigt Jobs und den Pipeline-Tester.
+- Dokumentenverarbeitung einschließlich PDF und Dokument-OCR sowie Suche,
+  Freigaben, automatische Dokumentordner, produktiver Web-Upload, Desktop-Client und
+  Authentifizierung sind **noch nicht implementiert**. Das PostgreSQL-Image
+  enthält pgvector; daraus folgt nicht, dass Vektorsuche bereits eingerichtet
+  ist.
+- Ein isolierter, standardmäßig deaktivierter Upload-Tester ist über API und
+  Oberfläche verfügbar. Er speichert begrenzte Uploads dauerhaft unter
+  `data/uploads/<upload-id>/` und prüft deren Empfangsreferenz mit der ersten
+  Pipeline-Stufe. Stufe 2 erkennt und validiert Formate mit begrenzten
+  Strukturprüfungen, persistiert das Ergebnis und verschiebt abgelehnte Uploads
+  unmittelbar und idempotent nach `data/failed/uploads/<upload-id>/`.
+  Stufe 3 speichert unveränderte Originalbytes in der gemeinsamen Hash-Ablage
+  und verwendet geprüfte bytegleiche Originale erneut. Upload-Dateien bleiben
+  bis zur späteren Integration erhalten.
+  Stufe 4 liest technische Bild-, PDF- und Textmetadaten und erzeugt begrenzte
+  JPEG- beziehungsweise Klartextvorschauen neben dem Archivoriginal, ohne OCR
+  oder Modellaufrufe. Formatspezifische Funktionen aller implementierten Stufen
+  liegen zusammen in `pipeline/formats/image.py`, `pdf.py` und `text.py`;
+  Stufenkoordination und Speicherung bleiben gemeinsam.
+  Ergebnisse liegen im Datenmodell aus Abschnitt 4.3: `uploads`,
+  `step_runs` und `contents`, nicht in JSON-Sidecars. Stufe 5 speichert Text je
+  Seite in `content_pages`: PDF-Textebene direkt, Bilder und PDF-Seiten ohne
+  Textebene über einen Vision-Modellaufruf je Seite, Text und HTML dekodiert.
+  Bytegleiche Uploads übernehmen vorhandenen Text. Derselbe Vision-Aufruf
+  unterscheidet bei Bildern Dokument und Foto (`contents.kind`). Stufe 6 lässt
+  mit einem Textmodell Partner, Dokumentart, Datum, Attribute und Tags sowie
+  einen Dateinamen bestimmen; Stufe 7 legt neue Dateien einmalig unter
+  „Partner/Jahr“ ab. Stufe 8 bettet Textabschnitte je Seite für die
+  Bedeutungssuche ein; die Stufen laufen noch nicht im Worker.
+  Die reine Simulation verarbeitet weiterhin keine Dateien.
 
+Details zur lokalen Nutzung stehen in der [README](../README.md).
+
+## 3. Dienste und Datenfluss
+
+```text
+Web-Upload / später Desktop-Client über API
+             |
+             v
+      Worker + Job-Queue <---- PostgreSQL
+        |       |                  ^
+        |       +---- Modell(e)    |
+        v                          |
+      Archiv                  API / Frontend
 ```
- Smartphone (FolderSync)  Scanner-App  Browser
-          │ WebDAV          │ WebDAV      │ HTTPS
-          ▼                 ▼             ▼
-      ┌────────────────────────────────────────┐
-      │ proxy (Caddy): TLS, Frontend-Dateien,  │
-      │ /api → app, /dav → app                 │
-      └───────────────────┬────────────────────┘
-                          ▼
-      ┌─────────────┐   ┌──────────────────────┐
-      │ app         │──▶│ db                   │
-      │ FastAPI,    │   │ Postgres + pgvector  │
-      │ WebDAV      │   └──────────▲───────────┘
-      └──────┬──────┘              │
-             │ Dateien       ┌─────┴───────┐     ┌──────────────────────┐
-             ▼               │ worker (×N) │────▶│ Modell-Endpoints     │
-      /data/inbox            │ Pipeline    │     │ (Text, Vision,       │
-      /data/store            └─────────────┘     │ Embedding)           │
-                                                 └──────────────────────┘
- Optionale Profile:  local-ai (Ollama)   embed-sidecar (CLIP/SigLIP)
-                     converter (LibreOffice, Phase 2)   radicale (Phase 3)
-```
 
-| Dienst | Aufgabe | Pflicht |
-|---|---|---|
-| `proxy` | TLS, statisches Frontend, Weiterleitung | ja (kann man ersetzen) |
-| `app` | REST-API, WebDAV-Server, Authentifizierung | ja |
-| `worker` | Verarbeitung der Aufträge, skalierbar | ja |
-| `db` | Postgres mit `pgvector`, enthält auch die Job-Queue | ja |
-| `ollama` | lokales Modell (Profil `local-ai`) | nein |
+Die API stellt Status, Archiv, Suche und später Freigaben bereit. Der Worker
+übernimmt langlaufende Verarbeitung, Extraktion, Indexierung und Ablage. Teure
+Modellaufrufe laufen außerhalb offener Datenbanktransaktionen.
 
-`app` und `worker` sind dasselbe Image mit unterschiedlichem Startbefehl. Lange Modellaufrufe blockieren so nie die Oberfläche.
+| Dienst | Aufgabe |
+|---|---|
+| `proxy` | lokale Oberfläche und Weiterleitung an die API |
+| `app` | FastAPI, Migrationen und fachliche Schnittstellen |
+| `worker` | Quelladapter, Pipeline und Hintergrundjobs |
+| `db` | PostgreSQL, Job-Queue und künftige Fachdaten und Suchindizes |
+| `ollama-cpu` | optionales lokales Modell |
+
+Heute verarbeitet keine Komponente Dateien vollständig; der neue Web-Upload
+ist ein isolierter Entwicklungstester für die Pipeline. Ein
+eigener Desktop-Client soll später lokale Dateien über die API synchronisieren.
+WebDAV ist nicht vorgesehen. Öffentlicher oder geteilter Zugriff setzt
+Authentifizierung, Rechte und einen geeigneten sicheren Transport voraus.
+
+Der [Quell- und API-Vertrag im Implementierungsplan](IMPLEMENTATION.md#quellen-ereignisse-und-server-api)
+unterscheidet Quellbeobachtungen, Serveroperationen und die Anforderungen an
+einen späteren Sync-Vertrag.
 
 ## 4. Ablage und Datenmodell
 
-### 4.1 Dateisystem
+### 4.1 Physisches Archiv
 
+```text
+data/
+├── uploads/               abgeschlossene Uploads, bis zur Ablage
+├── archive/
+│   ├── ab/                erste zwei Hex-Zeichen des Inhalts-Hash
+│   │   ├── ab<rest>.original.pdf
+│   │   └── ab<rest>.technical-preview.jpg
+│   └── cd/
+│       ├── cd<rest>.original.txt
+│       └── cd<rest>.technical-preview.txt
+└── failed/uploads/        abgewiesene Uploads
 ```
-/data
-├── inbox/                 Einwurf (WebDAV, schreibend, Unterordner: dokumente/, fotos/)
-└── store/
-    └── ab/cd/<sha256>.<ext>          Original, nie verändert
-        ab/cd/<sha256>.json           Sidecar: Eigenschaften des Dokuments (Titel, Tags, Beschreibung, folder_id ...)
-        ab/cd/<sha256>.thumb.webp     Abgeleitet, neu erzeugbar
-        ab/cd/<sha256>.preview.*      Abgeleitet (z. B. JPEG aus HEIC)
-```
 
-Der Ordnerbaum liegt gesammelt in `store/folders.json` (ID, Elternordner, Name). Die Sidecars enthalten nur die `folder_id`, nicht den Pfad: Einen Ordner umbenennen oder verschieben ändert so eine einzige Datei, ein Dokument verschieben eine einzige Sidecar. Im Betrieb ist die Datenbank die Quelle der Wahrheit, ein Hintergrundjob schreibt die Sidecars und `folders.json` nach (Markierung „geändert“ in der DB, atomar per Temp-Datei und Umbenennen). `rebuild` baut die DB aus Sidecars und `folders.json` neu auf, `verify` meldet Abweichungen.
+`ab<rest>` und `cd<rest>` stehen für den jeweils vollständigen SHA-256-Hash
+der Originalbytes. Fotos und Dokumente teilen sich denselben Speicher; der
+Pfad enthält weder Dateikategorie, Datum, Person, Firma noch ein fachliches
+Thema. Die ersten zwei Hash-Zeichen ergeben 256 technische Verzeichnisse.
+Die Archiv-Endung und die vorhandenen abgeleiteten Dateien hängen vom erkannten
+Format beziehungsweise der Verarbeitung ab; eine Vorschau ist nicht für jede
+Datei vorhanden. Der ursprüngliche Name einschließlich Endung steht in den
+Metadaten.
 
-Der Hash dient zugleich der Duplikaterkennung. Abgeleitete Dateien sind Cache und dürfen jederzeit gelöscht werden.
+Der Hash ist nicht die Identität des logischen Dateieintrags. Das heutige
+Modell speichert den Hash direkt am Dateieintrag; künftig sollen logische
+Einträge und inhaltsadressierte Objekte getrennt werden. So können bytegleiche
+Originale denselben gespeicherten Inhalt nutzen, ohne fachliche Zuordnungen
+oder Eingangsvorgänge zu verlieren. Wird eine bekannte lokale Datei bearbeitet,
+bleibt ihr Eintrag bestehen und verweist nach sicherer Übernahme auf den neuen
+Inhalt. Eine Versionshistorie ist nicht vorgesehen; alte Inhalte dürfen erst
+bereinigt werden, wenn sie nicht mehr benötigt oder anderweitig referenziert
+werden. Kollisionen und abweichende vorhandene Inhalte dürfen nicht
+überschrieben werden.
 
-### 4.2 Tabellen (Skizze)
+Archivierung und Wiederaufnahme müssen gegen Abstürze, doppelte Jobs und
+Änderungen an Eingangsdateien abgesichert sein. Sidecars sichern die zur
+Wiederherstellung nötigen Metadaten; der genaue Wiederherstellungsvertrag ist
+vor seiner Implementierung festzulegen. Das Eingangsdatum und, soweit bekannt,
+das Dokument- oder Aufnahmedatum werden als Metadaten gespeichert und können
+für Suche und virtuelle Sichten dienen, bestimmen aber nicht den physischen
+Pfad.
 
-| Tabelle | Inhalt |
-|---|---|
-| `users`, `app_passwords` | Nutzer; Geräte-Passwörter mit Pfadbeschränkung (z. B. nur `/inbox`, nur Schreiben) |
-| `documents` | id, sha256, Originalname, MIME, Größe, Art (`document`/`photo`/`screenshot`), Titel, Datum, `folder_id`, Status, Konfidenz |
-| `folders` | id, parent_id, name (Baum nur in der DB, auch leere Ordner) |
-| `folder_history` | Änderungsprotokoll für Rückgängig |
-| `entities` | kontrolliertes Vokabular: Kategorien, Absender (mit Aliasen) |
-| `tags`, `document_tags` | freie Schlagwörter |
-| `text_content` | extrahierter Volltext, `tsvector` mit deutscher und englischer Konfiguration |
-| `chunks` | Textabschnitte mit Embedding (`vector`) und Modell-ID |
-| `photo_meta` | EXIF-Felder, Ort, Kurz- und Langbeschreibung, sichtbarer Text |
-| `model_runs` | welches Modell und welche Prompt-Version welches Ergebnis erzeugt hat |
-| `rules` | Zuordnungsregeln (strukturiert, ohne LLM ausführbar) |
-| `jobs` | Queue (`SELECT ... FOR UPDATE SKIP LOCKED`), Priorität, Versuche, Fehler |
+**Bisherige Entwicklungsdaten:** Fotos unter
+`archive/photos/YYYY/YYYY-MM/` beziehungsweise `photos/unknown/` werden nicht
+migriert und erscheinen nicht in der neuen Übersicht. Daten werden deshalb aber
+nicht automatisch gelöscht.
 
-## 5. Eingang
+### 4.2 Fachliche Ordner und lokale Sichten
 
-**Kern ist ein überwachter Ordner `/data/inbox`.** Alles, was dort vollständig ankommt, wird verarbeitet. Adapter füllen den Ordner:
+Der fachliche Ordnerbaum liegt in der Datenbank. Das Hash-Archiv bildet diese
+Struktur nicht ab. Ein Dokument hat einen Hauptablageort und kann über
+Metadaten oder spätere zusätzliche Sichten gefunden werden. Bereits
+einsortierte Dateien verschiebt Paperlark nicht eigenständig erneut;
+Nutzer-Verschiebungen aktualisieren die Zuordnung. Ein späterer Desktop-Client
+soll den fachlichen Baum in einem ausgewählten lokalen Bereich synchronisieren.
+Merkmale, abgeleitete Ansichten und Freigaben sind in Abschnitt 6 beschrieben.
 
-- **WebDAV** (Phase 1): FolderSync, PhotoSync, rclone, Scanner-Apps. Eigener Dateisystem-Provider im `app`-Dienst.
-- **HTTP-Upload-API** (Phase 1): für die Weboberfläche und Kurzbefehle.
-- **SMB/FTP-Zusatzcontainer, E-Mail-Eingang** (später): als optionale Profile, schreiben nur in die Inbox.
+### 4.3 Datenmodell
 
-Hinweise für FolderSync:
+Das vollständige Schema entsteht in einer einzigen initialen Migration
+(`backend/migrations/versions/20261222_0001_initial.py`), ergänzt um den
+Umbau der Presets (`20261222_0002_localized_presets.py`,
+`20261222_0003_english_guides.py`), die Mediathek
+(`20261222_0004_media_library.py`) die Eigentümerbeschreibung
+(`20261222_0005_settings_profile.py`) und das Merkmalsmodell
+(`20261222_0006_facts.py`, `20261222_0007_strict_localized.py`,
+`20261222_0008_attributes_and_drafts.py`, `20261222_0009_generic_keys.py`),
+das Presets und Ordnertabellen wieder ersetzt, sowie die feste Ablage
+(`20261222_0010_place_documents.py`) und die Vektordimension
+(`20261222_0011_embeddings.py`). Tabellen für spätere
+Stufen existieren bereits, werden aber erst mit diesen Stufen befüllt.
 
-- Modus „nur hochladen“ (kein Zwei-Wege-Sync). Die Inbox ist ein Einwurf, nach der Verarbeitung wird die Datei dort entfernt.
-- Zwei Ordnerpaare: `/inbox/dokumente` und `/inbox/fotos`. Der Ordner ist ein Hinweis für die Klassifizierung, nicht die einzige Quelle.
-- **Unfertige Uploads:** Verarbeitung erst, wenn der WebDAV-Upload abgeschlossen ist (Hook am Ende des PUT, ersatzweise stabile Größe und Zeit).
-- Wiederholte Uploads sind harmlos (Hash).
-- Das Aufnahmedatum kommt aus EXIF, nicht aus dem Dateizeitstempel.
-- Remote-Zugriff: HTTPS über Domain oder VPN (WireGuard, Tailscale). Das Projekt gibt Empfehlungen, bringt aber kein VPN mit.
+Leitlinien:
 
-## 6. Verarbeitung
+- **Inhalt und Dokument sind getrennt.** `contents` steht für eindeutige
+  Originalbytes (SHA-256). Alles, was sich allein aus den Bytes ableitet –
+  technische Daten, Text, Suchindex, Embeddings – hängt am Inhalt und wird für
+  bytegleiche Uploads nur einmal erzeugt; dazu gehören auch Partner,
+  Attribute und Tags. `documents` ist die Datei, wie Nutzer sie sehen: Ordner,
+  Dateiname, Revision. Bearbeitet
+  jemand eine bekannte Datei, verweist dasselbe Dokument auf neuen Inhalt.
+- **Ein Upload ist ein Pipelinedurchlauf.** Neue Dateien und Änderungen
+  bekannter Dokumente (`document_id` mit `expected_revision`) sind Uploads;
+  `step_runs` hält je Stufe Status, Fehler und eine kleine JSONB-Zusammenfassung.
+- **Merkmale und Ort sind getrennt.** Merkmale des Modells hängen am Inhalt
+  und dürfen sich durch neue Extraktion ändern. Der Ort eines Dokuments wird
+  einmal festgelegt und gespeichert; nur Nutzer verschieben oder benennen um.
+- **Text gehört nicht in JSONB.** Seitentext steht in `content_pages.text`;
+  eine generierte `tsvector`-Spalte mit GIN-Index ersetzt eine eigene
+  Indexierungsstufe. JSONB bleibt formatabhängigen technischen Daten,
+  Attribut-Bezeichnungen und Stufenzusammenfassungen vorbehalten.
+- Empfänger, Absender, Tags und Dokumenttyp werden nicht gesondert
+  gespeichert: Sie dienen nur der Ablageentscheidung und bleiben im Volltext
+  auffindbar.
 
-### 6.1 Dokumente
+| Tabelle | Inhalt | Stufe |
+|---|---|---|
+| `jobs` | PostgreSQL-Job-Queue mit Leases | Infrastruktur |
+| `uploads` | Originalname, Größe, deklarierter MIME-Typ, Quellpfad, Zielrevision, Zustand, Verweise auf Inhalt und Dokument | 1–7 |
+| `step_runs` | Status, Fehler und Zusammenfassung je Upload und Stufe | alle |
+| `settings` | Sprache der Dateinamen und Beschreibung des Eigentümers (optional, eine Zeile) | Einrichtung |
+| `partners` | Andere Parteien der Dokumente mit Name und Alternativnamen | 6 |
+| `attribute_keys` | Gemeinsamer Wortschatz der Attribute: Key, Typ, Beschreibung, Bezeichnung je Sprache | 6 |
+| `contents` | Hash, Größe, Format, MIME-Typ, Archivpfad, technische Daten, Vorschau, Art (`document`/`photo`), Partner | 3–6 |
+| `content_pages` | Text und gegebenenfalls Bildbeschreibung je Seite, Herkunft (`text_layer`, `vision`, `plain`, `html`), Modell, Suchvektor | 5 |
+| `documents` | Art, fester Ordner (relativ zur Wurzel der Art) und Dateiname, eindeutig je Ordner; aktueller Inhalt, Revision | 7 |
+| `content_attributes` | Attribute je Inhalt einschließlich Dokumentart, Datum, Betrag und Währung, zusätzlich als Datum oder Zahl; Herkunft Modell oder Nutzer | 6 |
+| `content_tags` | Tags je Inhalt | 6 |
+| `content_chunks` | Textabschnitte je Seite mit Embedding (`vector(1024)`, HNSW-Index für Kosinus) und Modell | 8 |
 
-1. Hash berechnen, Duplikate zusammenführen.
-2. Typ erkennen (MIME, Inhalt), Art klassifizieren (Dokument, Foto, Screenshot).
-3. Text gewinnen:
-   - PDF mit Textlayer: Text direkt.
-   - Gescannte PDFs und Bilder von Dokumenten: OCR (klassisch, z. B. Tesseract/docTR) mit Rückfall auf das Vision-Modell bei schlechter Qualität.
-   - **Office (DOCX, XLSX, PPTX, ODT/ODS/ODP):** Textextraktion per Python-Bibliothek, nicht per LibreOffice. Layout und Diagramme gehen verloren, für die Suche reicht der Text.
-   - Alte Formate (.doc, .xls, .ppt): in v1 nicht unterstützt (Phase 2 mit Konverter).
-4. LLM-Extraktion mit festem JSON-Schema: Titel, Dokumenttyp, Absender, Datum, Betrag/Fristen, Zusammenfassung, Tags.
-5. Chunking, Embeddings, Speichern in `text_content` und `chunks`.
-6. Einordnung in die Ordnerstruktur (Abschnitt 8).
-7. Sidecar-JSON schreiben, Inbox-Datei entfernen.
+Bewusst noch nicht modelliert: Ablageregeln, Quellordner-Zuordnungen des
+Desktop-Clients, Löschen/Papierkorb und die Übernahme alter Fotodaten. Sie
+lassen sich additiv ergänzen. Die Datenbank ist maßgeblich; Sidecars werden
+für die neue Pipeline nicht geschrieben, ein Wiederherstellungsvertrag ist
+noch festzulegen.
 
-### 6.2 Fotos
+## 5. Eingang und Verarbeitung
 
-1. HEIC und ähnliche Formate nach JPEG wandeln (`libheif`), auf etwa 1024 px verkleinern.
-2. EXIF lesen: Zeit, Kamera, GPS. GPS wird offline zu einem Ortsnamen aufgelöst.
-3. **Jedes Foto geht durch das Vision-Modell**, mit EXIF-Kontext (Datum, Ort) im Prompt. Ausgabe als JSON: Kurzbeschreibung, ausführliche Beschreibung, Tags, sichtbarer Text, Personenanzahl. Sprache nach Nutzereinstellung.
-4. Perceptual Hash gegen Beinahe-Duplikate.
-5. Optional: Bild-Embedding (CLIP/SigLIP, ONNX) für die direkte Bildsuche.
-6. Ordner aus Zeit- und Ortsclustern, ohne LLM (Beispiel `Fotos/2026/2026-07 Lissabon`).
+Die neue Pipeline nimmt ausschließlich dauerhaft abgeschlossene API-Uploads
+entgegen, zunächst aus dem Web und später vom eigenen Desktop-Client.
+Der Upload-Endpunkt garantiert die vollständige, unveränderliche Bereitstellung;
+die Pipeline benötigt weder Server-Watching noch Stabilitätswartezeit. Bei der
+späteren lokalen Synchronisation dürfen Offline-Quellen und unvollständige
+Scans keine Löschungen auslösen.
 
-Ergebnisse speichern Modell und Prompt-Version und lassen sich gezielt neu erzeugen. Ohne konfiguriertes Vision-Modell bleibt das Foto „ausstehend“ und ist über EXIF auffindbar.
+### 5.1 Generische Zielpipeline
 
-**Aufwand:** Ein lokales Vision-Modell braucht je nach Hardware mehrere Sekunden pro Bild. Große Importe laufen daher im Hintergrund mit Priorität für neue Uploads, einstellbarem Tempo und Fortschrittsanzeige. Gezielte „Privat“-Ordner können vom Modell ausgenommen werden (wichtig bei Cloud-Endpoints).
+Der vollständige Stufenablauf und seine Abhängigkeiten stehen im
+[Implementierungsplan](IMPLEMENTATION.md#zielablauf-und-abhängigkeiten).
+Kurzfassung: abgeschlossenen Upload annehmen, MIME-Typ und Format erkennen, Inhalt
+prüfen, hashen und im Archiv sichern; anschließend technische Daten,
+Vorschauen und Text abhängig vom Format extrahieren. Für neue Dateien liest
+ein Modellaufruf Partner, Merkmale und einen Dateinamen aus dem Text; danach
+wird die Datei ohne Freigabe einmalig im Serverbaum einsortiert. Der
+Volltextindex entsteht automatisch aus dem gespeicherten Text;
+optionale Embeddings laufen als eigene Stufe. Nicht anwendbare Stufen werden
+mit Grund übersprungen.
 
-## 7. Modelle
+Import, Eingabestand, Stufenausführung und technischer Job besitzen getrennte
+Zustände. Wiederholungen und verlorene Leases dürfen keine überholten
+Ergebnisse übernehmen. Bei einer Bearbeitung am bekannten Pfad bleibt derselbe
+logische Eintrag bestehen; Analyse und Index werden aktualisiert, ohne die
+Datei erneut zu verschieben. Identische Eingänge können Inhalte teilen.
+Eine verbesserte OCR oder ein Modellwechsel kann eine erneute Extraktion
+beziehungsweise Indexierung erfordern; vorhandener Text soll dafür nach
+Möglichkeit wiederverwendet werden.
 
-Vier getrennte **Slots**, jeder mit eigenem Endpoint, Schlüssel und Modellnamen (OpenAI-kompatible API):
+Die Formatprioritäten, Extraktionsverfahren und Limits sind in
+[Schritt 1.2](IMPLEMENTATION.md#12-dateiformate-und-textextraktion-festlegen--erledigt)
+festgehalten. E-Mails mit Anhängen und allgemeine Archivdateien sollen nach
+sicherer Erkennung unmittelbar unverändert nach `failed` gelangen, ohne
+Modellaufruf oder ausgeschöpfte Retries. ZIP-basierte Dokumentformate und
+eingebettetes ZUGFeRD-Rechnungs-XML sind davon zu unterscheiden. Der
+Upload-Tester setzt dies in Stufe 2 bereits um.
 
-| Slot | Aufgabe |
-|---|---|
-| Text | Extraktion, Zuordnung, Fragen beantworten |
-| Vision | Fotobeschreibung, schwieriges OCR |
-| Embedding | Textsuche |
-| Bild-Embedding (optional) | direkte Bildsuche |
+### 5.2 Fotos
 
-Die Embedding-Modell-ID wird pro Vektor gespeichert. Ein Modellwechsel startet gezielt eine Neuindizierung. Das Profil `local-ai` liefert Ollama mit GPU-Durchreichung (Nvidia über das NVIDIA Container Toolkit; AMD und Apple Silicon siehe Doku). Auf Apple Silicon läuft Ollama direkt auf dem Host und der Stack verweist per `host.docker.internal` darauf. Ohne GPU sind Vision-Modelle sehr langsam, dann empfiehlt sich ein Endpoint auf einem anderen Rechner im Netz.
+Bilder werden in Stufe 5 der neuen Pipeline analysiert. Weitere Fotometadaten, separate OCR, Ortsauflösung,
+Beinahe-Duplikate und Bild-Embeddings sind mögliche spätere Erweiterungen, nicht
+Bestandteil der heutigen Beschreibung. Die JPEG-Vorschau ist abgeleitet; das
+Original bleibt unverändert.
 
-## 8. Ordnerstruktur (virtuell)
+Stufe 5 übergibt dem Vision-Modell bei jedem Bild einschließlich
+Screenshots das erste Bild, EXIF-korrigiert und höchstens 2048 Pixel groß, in
+einem einzigen Aufruf. Er liefert den lesbaren Text in Originalsprache und eine
+kurze Beschreibung; beides steht in `content_pages` und ist durchsuchbar. Tags
+werden nicht erzeugt. Das Modell kann Text übersehen oder falsch wiedergeben;
+eine Qualitätsprüfung ist nicht implementiert. Bytegleiche Uploads übernehmen
+das vorhandene Ergebnis; eine gezielte Neuverarbeitung gibt es noch nicht.
 
-- Ordner sind ein Baum in der DB. Umbenennen, Verschieben und komplette Neuordnung ändern nur Datenbankzeilen und sind über `folder_history` umkehrbar.
-- **Kontrolliertes Vokabular:** Kategorien und Absender stehen in `entities`. Die LLM wählt vorhandene Einträge oder schlägt neue vor, die normalisiert und per Ähnlichkeit mit bestehenden abgeglichen werden („Deutsche Telekom AG“ → „Telekom“). Startliste: Finanzen, Versicherung, Gesundheit, Wohnen, Steuern, Fahrzeug, Arbeit, Persönlich, Sonstiges.
-- **Zuordnung** über eine Pfadvorlage, zum Beispiel `{kategorie}/{jahr}/{absender}`. Für das jeweils neue Dokument werden die ähnlichsten bereits abgelegten Dokumente samt Ordner als Beispiele in den Prompt gegeben, damit die Ablage konsistent bleibt.
-- **Einflussstufen:** (0) Standardvorlage, (1) Voreinstellung wählen, (2) Vorlage bearbeiten, (3) Regeln in Alltagssprache, von der LLM in eine feste Regel übersetzt und vor dem Speichern bestätigt, (4) Korrekturen als Lernsignal („Soll daraus eine Regel werden?“).
-- **Prüf-Warteschlange** bei geringer Sicherheit. Zu Beginn mit hoher Schwelle, solange der Bestand klein ist.
-- **Neuordnung** nur als Vorschlag mit Vorher/Nachher-Ansicht.
-- **Bereinigung** aller aus Inhalten stammenden Namen: erlaubte Zeichen, keine `..`, Längenlimit, Kollisionen per Zähler. Der Originalname bleibt in den Metadaten.
+## 6. Automatische Ordner und Freigaben
 
-## 9. WebDAV-Archiv
+### 6.1 Merkmale statt entworfener Ordner
 
-Der `app`-Dienst liefert den Ordnerbaum aus der DB als WebDAV-Dateisystem (eigener Provider, z. B. über WsgiDAV).
+Paperlark lässt das Modell keine Ordnerstruktur entwerfen; das war mit kleinen
+Modellen unzuverlässig. Stattdessen liest es Merkmale aus dem Dokument, die
+sich zuverlässig erkennen lassen:
 
-- **Hauptstruktur (beschreibbar):** Verschieben, Umbenennen und Ordner anlegen im Datei-Manager ändern nur die DB. Löschen bedeutet Papierkorb.
-- **Zusätzliche Sichten (nur lesbar):** nach Jahr, nach Absender, nach Ort, aus Vorlagen berechnet. Dasselbe Dokument erscheint mehrfach, ohne Kopien.
-- ETag aus dem Hash, Größe aus der DB, damit auch große Verzeichnisse schnell bleiben.
-- Permalinks laufen über die Dokument-ID, nicht über den Pfad.
+- **Partner:** die andere Partei, nicht der Eigentümer. Kunde oder Lieferant
+  spielt keine Rolle; dieselbe Firma ist derselbe Partner.
+- **Dokumentart und Datum** als Pflichtfelder der Antwort (die Dokumentart aus
+  einer festen Liste), gespeichert wie alle anderen Attribute. Betrag und
+  Währung sind gewöhnliche Attribute; ein Betrag ohne gültige Währung wird
+  nicht übernommen.
+- **Attribute** als Key-Value-Paare mit kontrolliertem Wortschatz: Das Modell
+  sieht alle Keys mit Beschreibung und verwendet sie wieder; neue Keys legt es
+  nur mit Beschreibung, Typ und Bezeichnung je Sprache an.
+- **Tags** für Themen über Partner hinweg, etwa ein Projekt oder ein Ereignis.
 
-## 10. Suche
+Stufe 7 legt eine neue Datei einmalig ab: „Partner/Jahr“ für Dokumente,
+„Jahr“ ohne Partner, „Mediathek/Jahr“ für Fotos. Der Ort wird gespeichert,
+damit spätere Änderungen an Merkmalen keine Datei verschieben; das gilt
+besonders für den Desktop-Client, der diesen Baum synchronisiert. Eine
+Freigabe ist nicht nötig, weil kein Modell Ordner entwirft. Weitere Ansichten
+nach Tag, Dokumentart oder Attribut sind möglich, ohne Dateien umzuziehen.
 
-Hybrid: Volltext (Postgres `tsvector`) und Vektorsuche (`pgvector`), zusammengeführt per Reciprocal Rank Fusion. Reine Embedding-Suche findet Rechnungsnummern und Eigennamen schlecht. Filter nach Zeit, Typ, Absender, Ordner, Tags. Für Fotos zusätzlich Ort und optional Bild-Embedding. Später: Fragen beantworten mit Quellenangaben.
+`settings.language` bestimmt die Sprache der Dateinamen und Tags,
+`settings.profile` beschreibt frei, wem das Archiv gehört. Beides ist
+optional. Eigennamen von Partnern werden nicht übersetzt; Attribut-Keys haben
+Bezeichnungen je Sprache, Dokumentarten übersetzt das Frontend.
 
-## 11. Sicherheit
+### 6.2 Einsortieren
 
-- **Prompt Injection:** Dokumente und Bilder können Anweisungen enthalten. Die Extraktion läuft ohne Werkzeuge und mit striktem Ausgabeschema, die Ausgabe wird validiert.
-- **Pfad- und Dateinamen** aus Inhalten werden bereinigt (Abschnitt 8).
-- **Zugangsdaten:** Nutzer-Login (später OIDC), pro Gerät ein App-Passwort mit minimalen Rechten. HTTPS Pflicht.
-- **Datenschutz bei Cloud-Modellen:** deutlicher Hinweis bei der Einrichtung, Ausnahmen für „Privat“-Ordner.
-- **Parser für fremde Dateien** laufen im Worker mit Zeit- und Speicherlimits (Zip-Bomben, riesige Bilder).
-- **Backup:** nächtlicher `pg_dump` ins Datenvolume. Dazu die Sidecar-JSONs als zweite Absicherung.
+Jede neue Datei wird einmalig einsortiert, auch wenn der Desktop-Client sie in
+einem eigenen Ordner hochlädt; der Quellordner ist nur Kontext. Belegte Namen
+erhalten „ (2)“, „ (3)“ … vor der Endung. Bekannte Dateien behalten Ordner und
+Namen; eine Bearbeitung ersetzt nur den Inhalt desselben Dokuments. Modellfehler
+dürfen nicht als Erfolg ausgegeben werden. Es gibt keinen `unsorted`-Ordner.
 
-## 12. Frontend
+Die Einsortierung wird angezeigt und kann korrigiert werden. Bereits einsortierte Dateien werden
+später nicht eigenständig verschoben; Korrekturen und Nutzer-Verschiebungen
+bleiben erhalten. Ein späterer Desktop-Client soll die Einsortierung lokal
+nachvollziehen. Korrekturen können eine ausdrücklich zu bestätigende Regel
+vorschlagen, werden aber nicht unbemerkt zu einer Regel.
 
-Svelte 5, Vite, TypeScript. Reine Single-Page-App ohne serverseitiges Rendern, als statischer Build vom Proxy ausgeliefert. Bausteine nach Bedarf: PDF.js für die PDF-Vorschau, eine virtualisierte Liste (z. B. TanStack Virtual) für das Fotoraster, `svelte-dnd-action` für Drag-and-Drop im Ordnerbaum, Bits UI/shadcn-svelte für Grundkomponenten. Sollte später Routing oder Server-Logik nötig werden, lässt sich das Projekt auf SvelteKit (statischer Adapter) heben.
+Der Ablauf benötigt einen dauerhaften Operationsplan und sichere Wiederaufnahme:
+DB und Dateisystem sind nicht gemeinsam transaktional. Traversal, Symlinks,
+Kollisionen, konkurrierende Vorgänge und zwischenzeitlich geänderte Dateien
+dürfen nicht zum Überschreiben oder Verlust von Daten führen. Nötige
+Freigaben oder Konflikte dürfen keine Worker-Lease belegen. Bei der späteren
+Synchronisation dürfen eigene Operationen keine Ereignisschleife auslösen.
 
-Ansichten: Suche, Dokumentenliste, Fotoraster (virtualisiert), Ordnerbaum mit Drag-and-Drop, Vorschau (PDF, Bild, Video, Textansicht für Office), Prüf-Warteschlange, Einstellungen (Modell-Slots, Regeln, Geräte-Passwörter), Verarbeitungsstatus.
+## 7. Suche und spätere Fragen
 
-## 13. Roadmap
+Indizierung und Suche haben getrennte Aufgaben:
 
-| Phase | Inhalt |
-|---|---|
-| **0** | Repo, Compose-Stack, Postgres-Schema, Auth, Healthchecks |
-| **1** | WebDAV-Inbox, Dokument-Pipeline (Text, OCR, Office), Hybrid-Suche, Basis-Oberfläche |
-| **2** | Foto-Pipeline mit Vision-Modell, virtuelle Ordner und Regeln, WebDAV-Archiv, Prüf-Warteschlange, Profil `local-ai` |
-| **3** | Konverter-Profil (Vorschau und Altformate), Bild-Embeddings, Fragen mit Quellen, Kalender und Kontakte (Radicale, Verknüpfung mit Dokumenten), SMB/E-Mail-Adapter |
+- **Beim Import:** Original und möglichst vollständigen extrahierten Text mit
+  Quellenbezug erhalten, allgemeine Metadaten speichern und Textabschnitte
+  für Volltext- und Bedeutungssuche vorbereiten. Schlagwörter und
+  Zusammenfassungen sind Ergänzungen, kein Ersatz für den Volltext.
+- **Bei einer Anfrage:** Die Anfrage interpretieren, Kandidaten über Volltext
+  und semantische Suche ermitteln, Ergebnisse zusammenführen und bei Bedarf
+  durch ein Modell anhand der Fundstellen bewerten. Ein System-Prompt allein
+  macht ungesehene Dokumente nicht auffindbar.
+- **Darstellung:** Dokument und relevante Seite/Textstelle als Quelle
+  verlinken; unsichere Zuordnungen und erkennbare Extraktionslücken anzeigen.
+  Zusätzliche Filter können Datum, Art, Absender, Empfänger und Ordner nutzen.
 
-## 14. Offene Punkte
+Beispiel „alles Steuerrelevante“: Eine Handwerkerrechnung kann auch ohne das
+Wort „Steuer“ relevant sein; die Beurteilung hängt teils vom persönlichen
+Kontext ab. Deshalb breit nach Kandidaten suchen, Ergebnisse begründen und
+Unsicherheit sichtbar machen. Weder OCR noch Ranking oder Modell garantieren
+Vollständigkeit. Eine normale Top-k-Suche darf nicht als Nachweis ausgegeben
+werden, wirklich *alle* Treffer gefunden zu haben; eine gründlichere Prüfung
+kann umfangreicher und langsamer sein.
 
-- Projektname und Lizenz (AGPL schützt vor Cloud-Forks, MIT/Apache erleichtert Verbreitung)
-- Auswahl der OCR-Engine und der Standard-Modelle pro Hardware-Klasse (Doku-Tabelle, wird gepflegt statt fest eingebaut)
-- Pfadvorlagen-Sprache und Regelformat
-- Mehrbenutzer: gemeinsame Ordner und Rechte (das Datenmodell sieht `user_id` von Anfang an vor)
-- Genaues Verhalten bei Konflikten, wenn der Nutzer per WebDAV ein Dokument verschiebt, während eine Neuordnung läuft
+Vorgesehen sind PostgreSQL-Volltextsuche und pgvector sowie eine geeignete
+Kombination der Treffer, etwa Reciprocal Rank Fusion. Details zu Modellen,
+Indexierung, Schwellen und Qualität werden anhand von Tests entschieden.
+Mehrsprachigkeit und exakte Suche nach Namen und Rechnungsnummern sind zu
+berücksichtigen.
+
+## 8. Modelle und Sicherheit
+
+Langfristig können Text-, Vision- und Embedding-Modelle getrennt konfiguriert
+werden. Heute ist ein Ollama-Endpunkt für das Vision-Modell konfiguriert.
+Schnittstellen für andere Anbieter und gegebenenfalls OpenAI-kompatible
+Endpunkte sind noch zu implementieren. Pro Ergebnis sollen Modell,
+Prompt-/Extraktionsversion und Herkunft nachvollziehbar sein; bei einem
+Embedding-Modellwechsel müssen betroffene Indizes neu aufgebaut werden können.
+
+Dokumente und Modellantworten sind untrusted: strukturierte Ausgaben
+validieren, Dokumentanweisungen nicht ausführen und Verarbeitung mit
+Ressourcenlimits versehen. Keine Zugangsdaten, Modell-Prompts oder
+Dokumentinhalte protokollieren. Cloud-Nutzung erfordert eine bewusste
+Datenschutzentscheidung. Authentifizierung, Autorisierung, Backups,
+Wiederherstellung und sicherer Fernzugriff sind vor produktiver Freigabe
+umzusetzen; eine Ordnerstruktur ersetzt diese Maßnahmen nicht.
+
+## 9. Spätere Ausbaustufen und offene Entscheidungen
+
+Geplant sind zunächst Web-Upload und Serverfunktionen; ein eigener
+Desktop-Client für Synchronisation und Suche folgt später. Weitere mögliche
+Ausbaustufen sind zusätzliche Dokumentformate und virtuelle Sichten,
+Foto-Ortssuche und Bild-Embeddings sowie Kalender- und Kontaktintegration.
+Zeitpunkt und Umfang sind nicht festgelegt.
+
+Vor den jeweiligen Implementierungen zu klären:
+
+- Sidecar-/DB-Wiederherstellung und Behandlung mehrfacher Eingänge;
+- OCR-Engine, unterstützte Formate und Qualitätsschwellen;
+- Modellanbieter, Suchmodelle, Messverfahren und Grenzen gründlicher Suchen;
+- Mehrbenutzer-, Datenschutz- und Berechtigungskonzept;
+- Lizenz und Umfang optionaler Integrationen.

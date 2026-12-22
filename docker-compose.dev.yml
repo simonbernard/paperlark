@@ -1,0 +1,39 @@
+services:
+  db:
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+
+  app:
+    environment:
+      PIPELINE_TESTER_ENABLED: "true"
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./backend/paperlark
+          target: /srv/paperlark
+        - action: rebuild
+          path: ./backend/pyproject.toml
+        - action: rebuild
+          path: ./backend/Dockerfile
+
+  worker:
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./backend/paperlark
+          target: /srv/paperlark
+        - action: rebuild
+          path: ./backend/pyproject.toml
+        - action: rebuild
+          path: ./backend/Dockerfile
+
+  proxy:
+    develop:
+      watch:
+        - action: rebuild
+          path: ./frontend
+          ignore:
+            - node_modules/
+            - dist/
+        - action: rebuild
+          path: ./deploy/Caddyfile

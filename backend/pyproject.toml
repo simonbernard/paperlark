@@ -8,7 +8,16 @@ dependencies = [
     "uvicorn[standard]>=0.29",
     "psycopg[binary,pool]>=3.1",
     "pydantic>=2.6",
+    "alembic>=1.13",
+    "sqlalchemy>=2.0",
+    "Pillow>=11.0",
+    "pillow-heif>=0.18",
+    "pypdf[crypto]>=6.0",
+    "pypdfium2>=4.30",
 ]
+
+[project.optional-dependencies]
+test = ["httpx>=0.27", "pytest>=8.0"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -16,3 +25,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["paperlark*"]
+
+[tool.setuptools.package-data]
+"paperlark.pipeline" = ["prompts/*.md"]
