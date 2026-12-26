@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PIL import Image
 from pypdf import PdfWriter
 
-from paperlark.pipeline.validation import validate_file
+from paperlark.pipeline import formats
 
 
 class FormatValidationTests(unittest.TestCase):
@@ -17,9 +17,9 @@ class FormatValidationTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.source = Path(self.temporary.name) / "misleading.exe"
 
-    def validate(self, data, filename=None):
+    def validate(self, data, filename=None, max_bytes=50 * 1024 * 1024):
         self.source.write_bytes(data)
-        result = validate_file(self.source, filename)
+        result = formats.identify(data, filename or self.source.name, max_bytes)
         self.assertEqual(self.source.read_bytes(), data)
         return result
 
@@ -40,7 +40,7 @@ class FormatValidationTests(unittest.TestCase):
         ]:
             with self.subTest(format=format, data=data):
                 result = self.validate(data)
-                self.assertEqual(result.status, "succeeded")
+                self.assertEqual("succeeded" if result.accepted else "failed", "succeeded")
                 self.assertEqual(result.format, format)
                 self.assertEqual(result.mime_type, mime_type)
 
@@ -56,7 +56,7 @@ class FormatValidationTests(unittest.TestCase):
         ]:
             with self.subTest(code=code, data=data[:10]):
                 result = self.validate(data)
-                self.assertEqual(result.status, "failed")
+                self.assertEqual("succeeded" if result.accepted else "failed", "failed")
                 self.assertEqual(result.error_code, code)
         self.assertEqual(list(self.source.parent.iterdir()), [self.source])
 
@@ -69,7 +69,7 @@ class FormatValidationTests(unittest.TestCase):
             with self.subTest(format=format):
                 with patch("zipfile.ZipFile", side_effect=AssertionError("Must not open ZIP")):
                     result = self.validate(data, f"document.{extension}")
-                self.assertEqual(result.status, "succeeded")
+                self.assertEqual("succeeded" if result.accepted else "failed", "succeeded")
                 self.assertEqual(result.format, format)
                 self.assertIn("extension only", result.message)
                 self.assertIn("not inspected or validated", result.message)
@@ -79,7 +79,7 @@ class FormatValidationTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 with patch("zipfile.ZipFile", side_effect=AssertionError("Must not open ZIP")):
                     result = self.validate(b"PK\x03\x04broken", filename)
-                self.assertEqual(result.status, "failed")
+                self.assertEqual("succeeded" if result.accepted else "failed", "failed")
                 self.assertEqual(result.error_code, "unsupported_archive")
 
     def test_pdf_structure_and_page_limit(self):
@@ -95,7 +95,7 @@ class FormatValidationTests(unittest.TestCase):
                 buffer = io.BytesIO()
                 writer.write(buffer)
                 result = self.validate(buffer.getvalue())
-                self.assertEqual(result.status, status)
+                self.assertEqual("succeeded" if result.accepted else "failed", status)
                 self.assertEqual(result.error_code, code)
                 self.assertEqual(result.mime_type, "application/pdf")
         self.assertEqual(self.validate(b"%PDF-1.7\nbroken").error_code, "invalid_pdf")
@@ -107,7 +107,7 @@ class FormatValidationTests(unittest.TestCase):
                 Image.new("RGB", (2, 2)).save(buffer, format=format)
                 data = buffer.getvalue()
                 result = self.validate(data)
-                self.assertEqual(result.status, "succeeded")
+                self.assertEqual("succeeded" if result.accepted else "failed", "succeeded")
                 self.assertEqual(result.mime_type, mime_type)
                 with patch("paperlark.pipeline.formats.image.MAX_IMAGE_PIXELS", 1):
                     self.assertEqual(self.validate(data).error_code, "pixel_limit")
@@ -127,7 +127,7 @@ class FormatValidationTests(unittest.TestCase):
                 buffer = io.BytesIO()
                 writer.write(buffer)
                 result = self.validate(buffer.getvalue())
-                self.assertEqual(result.status, status)
+                self.assertEqual("succeeded" if result.accepted else "failed", status)
                 if password:
                     self.assertEqual(result.error_code, "encrypted_file")
                     self.assertEqual(result.message, "PDF requires a password to read.")
@@ -146,10 +146,9 @@ class FormatValidationTests(unittest.TestCase):
         ]:
             with self.subTest(data=data):
                 result = self.validate(data)
-                self.assertEqual(result.status, "failed")
+                self.assertEqual("succeeded" if result.accepted else "failed", "failed")
                 self.assertEqual(result.error_code, code)
-        with patch("paperlark.pipeline.validation.MAX_INPUT_BYTES", 3):
-            self.assertEqual(self.validate(b"long").error_code, "file_size_limit")
+        self.assertEqual(self.validate(b"long", max_bytes=3).error_code, "file_size_limit")
 
 
 if __name__ == "__main__":

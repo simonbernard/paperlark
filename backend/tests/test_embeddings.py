@@ -1,6 +1,7 @@
 import unittest
 
-from paperlark.pipeline.embeddings import chunk_pages, split_text
+from paperlark.pipeline.steps.embeddings import Chunk, chunk_pages, split_text
+from paperlark.pipeline.types import Page
 
 
 class SplitTextTests(unittest.TestCase):
@@ -28,13 +29,13 @@ class SplitTextTests(unittest.TestCase):
 class ChunkPagesTests(unittest.TestCase):
     def test_chunks_stay_on_their_page_and_include_descriptions(self):
         pages = (
-            {"page": 1, "text": "Seite eins", "description": None},
-            {"page": 2, "text": "", "description": None},
-            {"page": 3, "text": "", "description": "Green meadow"},
+            Page(1, "Seite eins", "text_layer"),
+            Page(2, "", "vision"),
+            Page(3, "", "vision", "Green meadow"),
         )
         self.assertEqual(chunk_pages(pages), [
-            {"chunk": 0, "page_from": 1, "page_to": 1, "text": "Seite eins"},
-            {"chunk": 1, "page_from": 3, "page_to": 3, "text": "Green meadow"},
+            Chunk(0, 1, 1, "Seite eins"),
+            Chunk(1, 3, 3, "Green meadow"),
         ])
 
 

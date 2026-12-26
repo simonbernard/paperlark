@@ -1,21 +1,22 @@
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock
 from uuid import uuid4
 
 from paperlark.core.config import Settings
-from paperlark.pipeline.facts import (
+from paperlark.pipeline.step import StepContext
+from paperlark.pipeline.steps.facts import (
     MAX_TEXT_CHARACTERS,
-    PROMPT_VERSION,
     AttributeKey,
+    ExtractFacts,
     FactsAnswer,
     FactsInput,
     Partner,
     render_prompt,
     validate_answer,
 )
-from paperlark.pipeline.ingest import PipelineContext, extract_facts
+from paperlark.pipeline.types import Page
 
 SETTINGS = Settings(database_url="postgresql://unused", text_model="text-model")
 TELEKOM = Partner(uuid4(), "Telekom", ("Telekom Deutschland GmbH",))
@@ -34,7 +35,7 @@ def facts_input(**changes):
         language="de",
         profile="Familie Muster",
         kind="document",
-        pages=({"page": 1, "text": "Rechnung Telekom 12,50 €", "description": None},),
+        pages=(Page(1, "Rechnung Telekom 12,50 €", "plain"),),
         partners=(TELEKOM,),
         keys=KEYS,
         tags=("Telefon", "Hausbau"),
@@ -81,7 +82,7 @@ class PromptTests(unittest.TestCase):
     def test_empty_registry_and_long_text_are_marked(self):
         prompt = render_prompt(facts_input(
             profile=" ", partners=(), tags=(),
-            pages=({"page": 1, "text": "a" * (MAX_TEXT_CHARACTERS + 1), "description": None},),
+            pages=(Page(1, "a" * (MAX_TEXT_CHARACTERS + 1), "plain"),),
         ))
         self.assertIn("## About the owner\n\n(not provided)", prompt)
         self.assertIn("## Existing partners\n\n(none yet)", prompt)
@@ -153,37 +154,43 @@ class AnswerValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_answer(facts_input(), case)
 
-    def test_photos_keep_their_name_and_capture_date(self):
-        result = validate_answer(
-            facts_input(kind="photo", captured_at="2024:06:01 12:34:56", original_filename="../IMG_1.JPG"),
-            answer(partner_id=None, document_type="other", document_date=None, filename="ignored"),
+    def test_photos_are_named_by_capture_date_and_description(self):
+        photo = facts_input(
+            kind="photo", captured_at=datetime(2024, 6, 1, 12, 34, 56),
+            original_filename="../IMG_1.JPG", extension=".jpg",
         )
+        result = validate_answer(photo, answer(
+            partner_id=None, document_type="other", document_date=None,
+            filename="2024-06-01 Wanderung  Allgäu.JPG",
+        ))
         values = {item["key"]: item["value"] for item in result["attributes"]}
         self.assertEqual((values["document_type"], values["document_date"]), ("photo", "2024-06-01"))
-        self.assertEqual(result["filename"], "IMG_1.JPG")
+        self.assertEqual(result["filename"], "2024-06-01 Wanderung Allgäu.jpg")
+        unnamed = validate_answer(photo, answer(partner_id=None, filename="a/b"))
+        self.assertEqual(unnamed["filename"], "2024-06-01.jpg")
         document = validate_answer(facts_input(), answer(document_type="photo"))
         self.assertEqual(document["attributes"][0]["value"], "other")
 
 
 class ExtractStepTests(unittest.TestCase):
-    def context(self, facts):
-        return PipelineContext(source=None, settings=SETTINGS, facts_input=facts)  # type: ignore[arg-type]
+    def extract(self, model):
+        context = StepContext(None, None, SETTINGS, model, None, None)  # type: ignore[arg-type]
+        return ExtractFacts().run(context, facts_input())
 
     def test_one_text_model_call_and_one_retry_with_reason(self):
-        with patch("paperlark.pipeline.facts.generate_json", return_value=answer()) as model:
-            result = extract_facts(self.context(facts_input()))
-        self.assertEqual(model.call_count, 1)
-        self.assertEqual(model.call_args.args[:2], (SETTINGS, "text-model"))
-        assert result.facts is not None
-        self.assertEqual((result.status, result.kind), ("succeeded", "document"))
-        self.assertEqual((result.model, result.prompt_version), ("text-model", PROMPT_VERSION))
+        model = Mock(generate_json=Mock(return_value=answer()))
+        result = self.extract(model)
+        self.assertEqual(model.generate_json.call_count, 1)
+        self.assertEqual(model.generate_json.call_args.args[0], "text-model")
+        self.assertEqual(result.kind, "document")
+        self.assertEqual(result.values["partner_name"], "Telekom")
         bad = answer(partner_id=str(uuid4()))
-        with patch("paperlark.pipeline.facts.generate_json", side_effect=[bad, answer()]) as model:
-            extract_facts(self.context(facts_input()))
-        self.assertIn("## Previous answer rejected", model.call_args_list[1].args[2])
-        with patch("paperlark.pipeline.facts.generate_json", side_effect=[bad, bad]):
-            with self.assertRaisesRegex(ValueError, "does not exist"):
-                extract_facts(self.context(facts_input()))
+        model = Mock(generate_json=Mock(side_effect=[bad, answer()]))
+        self.extract(model)
+        self.assertIn("## Previous answer rejected", model.generate_json.call_args_list[1].args[1])
+        model = Mock(generate_json=Mock(side_effect=[bad, bad]))
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            self.extract(model)
 
 
 if __name__ == "__main__":

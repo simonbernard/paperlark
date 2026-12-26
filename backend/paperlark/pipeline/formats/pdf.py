@@ -8,18 +8,17 @@ import pypdfium2 as pdfium
 from pypdf import PdfReader
 from pypdf.errors import FileNotDecryptedError, PdfReadError
 
-from paperlark.core.config import Settings
-from paperlark.pipeline.formats import (
-    PREVIEW_SIZE, VISION_SIZE, jpeg_preview, recognized, rejected,
+from paperlark.pipeline.formats.base import (
+    PREVIEW_SIZE, VISION_SIZE, Extracted, Format, Identification, Technical, jpeg_preview,
+    recognized, rejected,
 )
-from paperlark.pipeline.ingest import StepResult
-from paperlark.pipeline.vision import vision_page
+from paperlark.pipeline.types import Page
 
 MAX_PDF_PAGES = 200
 PDFIUM_LOCK = Lock()
 
 
-def validate(content: bytes) -> StepResult:
+def validate(content: bytes) -> Identification:
     try:
         reader = PdfReader(io.BytesIO(content), strict=True)
         count = len(reader.pages)
@@ -37,7 +36,7 @@ def validate(content: bytes) -> StepResult:
     )
 
 
-def extract_technical(content: bytes) -> tuple[dict[str, object], bytes]:
+def technical(content: bytes, _filename: str) -> Technical:
     reader = PdfReader(io.BytesIO(content), strict=True)
     count = len(reader.pages)
     if not 1 <= count <= MAX_PDF_PAGES:
@@ -71,7 +70,7 @@ def extract_technical(content: bytes) -> tuple[dict[str, object], bytes]:
             preview = render_page(page, PREVIEW_SIZE, 2.0)
         finally:
             page.close()
-    return metadata, preview
+    return Technical(metadata, preview, ".jpg")
 
 
 def render_page(page: pdfium.PdfPage, size: int, max_scale: float) -> bytes:
@@ -86,11 +85,11 @@ def render_page(page: pdfium.PdfPage, size: int, max_scale: float) -> bytes:
         bitmap.close()
 
 
-def extract_content(content: bytes, settings: Settings | None) -> list[dict[str, object]]:
-    """Use each page's text layer; send pages without one to the vision model."""
-    pages: list[dict[str, object]] = []
+def content(data: bytes) -> Extracted:
+    """Each page's text layer; pages without one are rendered for a vision model."""
+    pages: list[Page] = []
     scanned: list[tuple[int, bytes]] = []
-    with PDFIUM_LOCK, pdfium.PdfDocument(content) as document:
+    with PDFIUM_LOCK, pdfium.PdfDocument(data) as document:
         if not 1 <= len(document) <= MAX_PDF_PAGES:
             raise ValueError("PDF page count is outside the supported limits")
         for index in range(len(document)):
@@ -102,15 +101,12 @@ def extract_content(content: bytes, settings: Settings | None) -> list[dict[str,
                 finally:
                     textpage.close()
                 if text.strip():
-                    pages.append({"page": index + 1, "text": text, "source": "text_layer"})
+                    pages.append(Page(index + 1, text, "text_layer"))
                 else:
                     scanned.append((index + 1, render_page(page, VISION_SIZE, 4.0)))
             finally:
                 page.close()
-    if scanned and settings is None:
-        raise ValueError("Pages without a text layer require a vision model")
-    # Model calls run outside the PDFium lock so other requests are not blocked.
-    for number, jpeg in scanned:
-        assert settings is not None
-        pages.append(vision_page(settings, number, jpeg))
-    return sorted(pages, key=lambda page: int(str(page["page"])))
+    return Extracted(tuple(pages), tuple(scanned))
+
+
+FORMAT = Format("pdf", ".pdf", technical, content)

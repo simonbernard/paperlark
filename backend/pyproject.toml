@@ -28,3 +28,4 @@ include = ["paperlark*"]
 
 [tool.setuptools.package-data]
 "paperlark.pipeline" = ["prompts/*.md"]
+"paperlark.library" = ["prompts/*.md"]

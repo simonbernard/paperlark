@@ -11,13 +11,15 @@ from paperlark.core.config import Settings
 from paperlark.core.logging import configure_logging
 from paperlark.db.migrations import schema_is_current
 from paperlark.db.pool import create_pool
-from paperlark.jobs.handlers import handle_job
+from paperlark.jobs.handlers import Handler, JobHandlers, PermanentFailure
 from paperlark.jobs.queue import Job, JobQueue
+from paperlark.library import changes
+from paperlark.pipeline.runner import Runner
 
 logger = logging.getLogger(__name__)
 
 
-def process_job(queue: JobQueue, job: Job) -> None:
+def process_job(queue: JobQueue, job: Job, handle: Handler) -> None:
     finished = Event()
     lease_lost = Event()
 
@@ -39,7 +41,8 @@ def process_job(queue: JobQueue, job: Job) -> None:
     failure: Exception | None = None
     try:
         try:
-            result = handle_job(job.kind, job.payload)
+            # Results are stored only while this worker still holds the lease.
+            result = handle(job, lambda connection: queue.holds_lease(connection, job))
         except Exception as exc:
             logger.exception("Job %s failed on attempt %s", job.id, job.attempts)
             failure = exc
@@ -50,7 +53,7 @@ def process_job(queue: JobQueue, job: Job) -> None:
     if lease_lost.is_set():
         logger.error("Discarding result for job %s after lease loss", job.id)
     elif failure is not None:
-        if not queue.fail(job, str(failure)):
+        if not queue.fail(job, str(failure), retry=not isinstance(failure, PermanentFailure)):
             logger.warning("Could not record failure: lease lost for job %s", job.id)
     elif result is None:
         logger.error("Job %s returned no result", job.id)
@@ -74,6 +77,7 @@ def main() -> None:
     pool = create_pool(settings)
     pool.open(wait=True, timeout=10)
     queue = JobQueue(pool, settings.worker_lease_seconds, settings.worker_max_attempts)
+    handle = JobHandlers(Runner(pool, settings))
     try:
         logger.info("Waiting for the current database schema")
         while not stop.is_set():
@@ -85,6 +89,12 @@ def main() -> None:
             stop.wait(settings.worker_poll_seconds)
         if stop.is_set():
             return
+        # A deployment may change what is stale without any library change.
+        try:
+            with pool.connection() as connection:
+                changes.request_matching(connection, delay_seconds=0)
+        except (Error, PoolTimeout):
+            logger.exception("Could not request library matching")
         logger.info("Worker started")
         while not stop.is_set():
             try:
@@ -92,7 +102,7 @@ def main() -> None:
                 if job is None:
                     stop.wait(settings.worker_poll_seconds)
                 else:
-                    process_job(queue, job)
+                    process_job(queue, job, handle)
             except (Error, PoolTimeout):
                 logger.exception("Worker database operation failed")
                 stop.wait(settings.worker_poll_seconds)

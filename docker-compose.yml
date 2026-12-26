@@ -22,7 +22,7 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-paperlark}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-paperlark}
       DATA_DIR: /data
-      VISION_URL: ${VISION_URL:-http://ollama-cpu:11434}
+      MODEL_URL: ${MODEL_URL:-${VISION_URL:-http://ollama-cpu:11434}}
       VISION_MODEL: ${VISION_MODEL:-qwen3.5:9b}
       TEXT_MODEL: ${TEXT_MODEL:-qwen3.5:9b}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
@@ -46,7 +46,7 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-paperlark}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-paperlark}
       DATA_DIR: /data
-      VISION_URL: ${VISION_URL:-http://ollama-cpu:11434}
+      MODEL_URL: ${MODEL_URL:-${VISION_URL:-http://ollama-cpu:11434}}
       VISION_MODEL: ${VISION_MODEL:-qwen3.5:9b}
       TEXT_MODEL: ${TEXT_MODEL:-qwen3.5:9b}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}

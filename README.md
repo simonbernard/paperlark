@@ -1,14 +1,14 @@
 # Paperlark
 
-> Arbeitstitel. Status: lokaler Entwicklungsstack mit Upload-Pipeline-Tester (Schritte 1–8) und Test-Suche; die eigentliche Suche ist noch geplant.
+> Arbeitstitel. Status: lokaler Entwicklungsstack mit Upload und Hintergrundverarbeitung (Schritte 1–8); Suche und Authentifizierung sind noch geplant.
 
 KI-gestütztes Dokumenten- und Fotoarchiv für zu Hause, Open Source.
 Das folgende Zielbild enthält noch nicht implementierte Funktionen:
 
-- Dateien per Web-Upload oder später über einen eigenen Desktop-Client einliefern
+- Dateien per Web-Upload oder später über eine plattformübergreifende App einliefern, die einen lokalen Ordner synchronisiert und eine Schnellsuche per Tastenkürzel bietet
 - Text und OCR, Beschreibung und Verschlagwortung mit einem **frei wählbaren Modell** (lokal oder Cloud, OpenAI-kompatibler Endpoint)
 - **Alle Fotos** werden vom Vision-Modell beschrieben und sind danach per Text auffindbar
-- Eine **virtuelle Ordnerstruktur** wird automatisch erzeugt; physisch sollen alle Dateitypen gemeinsam nach Inhalts-Hash gespeichert werden
+- **Selbstfüllende Ordner:** Der Nutzer legt Ordner an und benennt sie in seiner Sprache; Paperlark ordnet passende Dokumente automatisch zu, auch in mehrere Ordner, und lernt aus Korrekturen. Fotos liegen in einer Mediathek nach Datum mit Galerieansicht. Physisch werden alle Dateien gemeinsam nach Inhalts-Hash gespeichert
 - Hybrid-Suche (Volltext und Bedeutung) in einer Weboberfläche
 - Kalender und Kontakte folgen später
 
@@ -53,11 +53,15 @@ kompatibel sein.
 Datenbankverbindung. Der Worker verarbeitet interne PostgreSQL-Jobs mindestens
 einmal; Handler müssen daher bei erneuter Ausführung idempotent sein.
 
-### Neue Upload-Pipeline testen
+### Upload und Verarbeitung
 
-Mit `docker-compose.dev.yml` ist der **Pipeline tester** in der Oberfläche
-aktiviert. Datei auswählen und **Upload and test step 1** ausführen; anschließend
-kann jeder Schritt einzeln über **Run step** aufgerufen werden. `receive_source`
+Mit `docker-compose.dev.yml` ist die API in der Oberfläche aktiviert. Die
+Oberfläche hat vier Bereiche: **Documents** (Ordnerbaum, Inbox, Wurzel,
+Papierkorb, Dokumentdetails), **Media library** (Galerie nach Monaten),
+**Uploads** (Hochladen und Stufenergebnisse) und **Settings**. Eine
+hochgeladene Datei wird dauerhaft gespeichert und als Job eingereiht; der
+Worker führt alle Stufen der Reihe nach aus. Zur Entwicklung lässt sich jede
+Stufe über **Run** auch einzeln starten. `receive_source`
 prüft den Empfang; `identify_and_validate` erkennt Formate anhand ihres Inhalts,
 prüft grundlegende Struktur und Limits und speichert das Ergebnis.
 `hash_and_store_original` archiviert anschließend die unveränderten Bytes.
@@ -65,9 +69,10 @@ prüft grundlegende Struktur und Limits und speichert das Ergebnis.
 Bilder, PDFs und Unicode-Text einschließlich Markdown, CSV und HTML.
 `extract_content` extrahiert den Text je Seite, bei Bildern und gescannten
 PDF-Seiten über das Vision-Modell. `extract_facts` bestimmt Partner, Dokumentart,
-Datum, Attribute, Tags und einen Dateinamen. `place_document` legt eine neue
-Datei einmalig unter „Partner/Jahr“ ab. `create_embeddings` bettet
-den Text abschnittsweise für die Bedeutungssuche ein.
+Datum, Attribute, Tags und einen Dateinamen. `register_document` legt das
+Dokument in seiner Bibliothek an: im genannten Ordner, in der Wurzel oder in
+der Inbox. `match_folders` ordnet es allen passenden Ordnern zu.
+`create_embeddings` bettet den Text abschnittsweise für die Bedeutungssuche ein.
 
 Uploads sind auf 50 MiB begrenzt (`PIPELINE_UPLOAD_MAX_BYTES`). Die API übernimmt
 den Rohdatenstrom vollständig und dauerhaft nach
@@ -81,7 +86,7 @@ Das vollständige Datenmodell beschreibt die
 [Architektur](docs/ARCHITECTURE.md#43-datenmodell). Es werden keine
 JSON-Sidecars für diese Pipeline geschrieben. Originalnamen werden niemals als Speicherpfad verwendet.
 Abgebrochene oder zu große Transfers werden verworfen und erzeugen keinen DB-Eintrag.
-Abgeschlossene Testuploads bleiben nach Neustarts erhalten; es gibt noch keine
+Abgeschlossene Uploads bleiben nach Neustarts erhalten; es gibt noch keine
 automatische Bereinigung. Das unten beschriebene Reset-Skript entfernt alle
 Upload-Datensätze und die Dateien unter `data/uploads` und `data/failed`.
 Das Schema besteht aus einer einzigen initialen Migration (`20261222_0001`).
@@ -91,23 +96,73 @@ einmalig verworfen werden, etwa mit
 und anschließendem Neustart von `app`.
 
 Die API bestätigt den Empfang erst nach dauerhaftem Speichern der Bytes und
-erfolgreichem DB-Commit. Schlägt die Registrierung fehl, meldet sie einen Fehler
+erfolgreichem DB-Commit, der zugleich den Verarbeitungsjob einreiht. Schlägt die Registrierung fehl, meldet sie einen Fehler
 und protokolliert die Upload-ID; bereits vollständig gespeicherte Bytes bleiben
 zur sicheren manuellen Wiederherstellung erhalten. Dateisystem und PostgreSQL
 bilden keine gemeinsame Transaktion.
 
-Die Test-API ist standardmäßig deaktiviert (`PIPELINE_TESTER_ENABLED=false`);
-die Entwicklungs-Konfiguration schaltet sie explizit ein. Ohne Authentifizierung
-nur lokal verwenden. Es gibt noch keine Queue-Anbindung, allgemeine Verwaltung
-von Stufenausführungen oder Aktualisierung bestehender Dateieinträge.
+Die API ist ohne Authentifizierung standardmäßig deaktiviert
+(`DEV_API_ENABLED=false`); die Entwicklungs-Konfiguration schaltet sie
+ein. Nur lokal verwenden, bis Authentifizierung existiert.
 
-- `GET /api/pipeline`: Verfügbarkeit und Größenlimit.
-- `POST /api/pipeline/uploads?filename=...`: rohe Dateibytes empfangen und
-  Stufe 1 prüfen; Antwort enthält Upload-ID und alle acht Stufen.
-- `GET /api/pipeline/uploads/{upload_id}`: Empfangsreferenz erneut prüfen.
-- `POST /api/pipeline/uploads/{upload_id}/steps/{step}`: eine Stufe ausführen.
+- `POST /api/uploads?filename=...&library=documents|photos`: rohe Dateibytes
+  empfangen und den Job einreihen; Antwort enthält Upload-ID, Zustand und alle
+  Stufen. Neue Dateien nennen immer ihre Bibliothek.
+  - `folder=Pfad` (nur Dokumente): Die Datei liegt in diesem Ordner, fehlende
+    Ordner werden angelegt; sie behält ihren Namen.
+  - Ohne Ordner liegt ein Dokument in der Wurzel und behält seinen Namen; Fotos
+    liegen nach Aufnahmedatum in der Mediathek.
+  - `inbox=true`: Paperlark benennt die Datei (Vorschlag aus Stufe 6, Fotos
+    als `JJJJ-MM-TT Beschreibung`) und sortiert sie ein; Dokumente ohne
+    passenden Ordner landen in der Wurzel. Beide Inboxen ordnen nach Inhalt:
+    PDF, Text, HTML und Bilder, die das Modell als Dokument einstuft (auch
+    Screenshots von Dokumenten), werden Dokumente; Bilder, die es als Foto mit
+    höchstens 200 Zeichen Text einstuft, kommen in die Mediathek; sonst bleibt
+    die gewählte Bibliothek.
+  - `modified_at` (ISO 8601, lokale Uhrzeit des Clients; ein Offset wird
+    ignoriert): Änderungsdatum der Datei; datiert Fotos ohne Aufnahmedatum in
+    den Bildmetadaten.
+  - Updates nennen statt der Bibliothek `document_id&expected_revision` und
+    ersetzen den Inhalt eines bekannten Dokuments, wenn dessen Revision noch
+    stimmt; Name und Ordner bleiben, der Ordnerabgleich läuft erneut.
+- `GET /api/uploads/{upload_id}`: Zustand und Ergebnis jeder Stufe;
+  `GET /api/uploads/{upload_id}/preview` die Vorschau aus Stufe 4.
+- `POST /api/uploads/{upload_id}/steps/{step}`: eine Stufe einzeln ausführen
+  (Entwicklung).
+- `GET`/`POST /api/folders`, `PATCH`/`DELETE /api/folders/{id}`,
+  `GET /api/folders/{id}/documents`: Ordner anlegen, umbenennen, beschreiben,
+  verschieben, löschen. Jede Änderung gleicht alle Dokumente neu ab. Die
+  Liste enthält je Ordner das gelernte Profil (`profile`).
+  Löschen verschiebt Dokumente, die in keinem anderen Ordner liegen, in den
+  Papierkorb; ab elf betroffenen Dokumenten nur mit `confirm=true`.
+- `GET /api/documents?open=true|inbox=true|trash=true`: `open` sind die nicht
+  zugeordneten Dokumente (Wurzel und Dokumentbilder der Mediathek) mit ihren
+  Vorschlägen (`suggestions`).
+- `POST /api/documents/{id}/keep`: Bibliothek bestätigen, etwa ein
+  Belegfoto bleibt in der Mediathek und wird nicht mehr vorgeschlagen.
+- `GET /api/suggestions/new-folders`, `POST …/new-folders/accept`,
+  `POST …/new-folders/dismiss` (Body `{"path": …}`): vorgeschlagene neue
+  Ordner mit ihren Dokumenten; Annehmen legt den Ordner an und legt die
+  Dokumente hinein, Verwerfen schlägt den Pfad nie wieder vor.
+  `GET`/`PATCH`/`DELETE /api/documents/{id}`, `POST …/restore`,
+  `PUT`/`DELETE /api/documents/{id}/folders/{folder_id}`, `…/download`,
+  `…/preview`: Dokumente ansehen, umbenennen (in allen Ordnern), Fotos per
+  `PATCH {"path": "JJJJ/JJJJ-MM"}` in einen anderen Monat verschieben (korrigiert
+  das Aufnahmedatum), einem Ordner
+  hinzufügen (ein Bild der Mediathek wechselt dabei zu den Dokumenten und
+  erhält den Namensvorschlag) oder daraus entfernen bzw. einen Vorschlag
+  ablehnen (dort nie wieder automatisch; der letzte Ordner verschiebt in den
+  Papierkorb, mit `keep=true` in die Wurzel), löschen und wiederherstellen.
+- `GET /api/media?after=…`, `GET /api/media/months`: Fotos neueste zuerst,
+  seitenweise, und die Monate der Zeitleiste.
+- `GET /api/snapshot`, `GET /api/changes?since=…`: konsistenter Ausgangsbestand
+  und lückenloser Änderungsfeed für einen späteren Sync-Client; Fotos tragen
+  ihren abgeleiteten Mediathek-Ordner als `path`.
+- `GET`/`PUT /api/settings`: Sprache von Dateinamen, Tags und Begründungen
+  und Beschreibung des Eigentümers.
 
-POST-Anfragen benötigen den Header `X-Paperlark-Pipeline: 1`; beim Upload kann
+Ändernde Anfragen benötigen den Header `X-Paperlark-Request: 1` (Schutz vor
+Cross-Site-Anfragen an localhost); beim Upload kann
 `Content-Type` den deklarierten MIME-Typ mitgeben. Die Erkennung nutzt den Inhalt;
 ZIP-basierte Office-Dokumente werden anhand ihrer Dateiendung unterschieden.
 Der deklarierte MIME-Typ ist dafür nicht maßgeblich.
@@ -128,7 +183,7 @@ E-Mails, allgemeine Archive, leere, beschädigte, nicht unterstützte oder zu gr
 Eingaben erhalten sofort `failed` mit Fehlercode und Grund. Das gesamte
 Upload-Verzeichnis wird unverändert und unter seiner UUID nach
 `data/failed/uploads/<upload-id>/` verschoben. Wiederholte Aufrufe liefern dasselbe
-in PostgreSQL gespeicherte Prüfergebnis; spätere Stufen sind bei Fehlern gesperrt. Schlägt die
+Prüfergebnis; spätere Stufen sind bei Fehlern gesperrt. Schlägt die
 Verschiebung fehl, bleibt das Original erhalten und der Transfer kann erneut
 versucht werden. Es erfolgen weder Modellaufrufe noch automatische Retries.
 Parser laufen derzeit im lokalen Testprozess, noch nicht in einer isolierten
@@ -143,7 +198,7 @@ Neue Dateien werden atomar veröffentlicht; parallele Eingänge desselben Inhalt
 werden über eine gemeinsame Hash-Sperre koordiniert.
 
 Hash, relativer Archivpfad und Größe stehen in `contents`, die Wiederverwendung
-im Stufenergebnis; der Tester zeigt beides an.
+im Stufenergebnis.
 Dateiarbeit läuft außerhalb der DB-Transaktion. Bei DB-Fehlern nach dem Speichern
 kann ein erneuter Aufruf das bereits vorhandene Original übernehmen. Speicherfehler
 bleiben sichtbar und wiederholbar; nachfolgende Stufen bleiben bis zum Erfolg gesperrt.
@@ -165,8 +220,7 @@ Markdown, CSV, JSON und HTML bleiben in diesem Schritt Text, ohne
 formatspezifische Inhaltsanalyse. Die Vorschau enthält höchstens 4000 Zeichen
 als UTF-8-Klartext; HTML oder Skripte werden nicht ausgeführt.
 Vorschauen liegen unter `archive/<hash[:2]>/<hash>.technical-preview.jpg`
-beziehungsweise `.txt`, werden atomar und ohne Überschreiben abgelegt und über
-`GET /api/pipeline/uploads/{upload_id}/preview` im aktivierten Tester angeboten.
+beziehungsweise `.txt` und werden atomar und ohne Überschreiben abgelegt.
 Originale bleiben unverändert. Fehler werden persistiert und können erneut
 versucht werden; Office-Extraktion bleibt ausdrücklich noch nicht implementiert.
 
@@ -185,18 +239,17 @@ Herkunft und gegebenenfalls dem Modell:
   ausgeführt oder nachgeladen.
 
 Text gehört zu den Originalbytes: Ein bytegleicher Upload übernimmt die
-vorhandenen Seiten ohne erneuten Modellaufruf. Der Text steht nicht im
-Stufenergebnis, sondern wird über `GET /api/pipeline/uploads/{upload_id}/content`
-geladen; der Tester zeigt ihn mit **Show text** an. Modellaufrufe laufen
-synchron in der Anfrage und können auf der CPU mehrere Minuten pro Seite
-dauern. Fehler, etwa ein nicht erreichbares Modell, werden mit Grund
-gespeichert und lassen sich wiederholen. Office-Formate werden noch abgewiesen.
+vorhandenen Seiten ohne erneuten Modellaufruf, sofern sie vom aktuellen
+Vision-Modell stammen; ein erneuter Lauf desselben Uploads extrahiert neu. Der Text steht nicht im
+Stufenergebnis. Modellaufrufe laufen im Worker und können auf der CPU mehrere
+Minuten pro Seite dauern. Fehler werden mit Grund gespeichert; vorübergehende
+(etwa ein nicht erreichbares Modell) wiederholt der Job, dauerhafte nicht. Office-Formate werden noch abgewiesen.
 Der Vision-Aufruf entscheidet zugleich, ob ein Bild ein Dokument (Brief, Beleg,
 Formular oder Screenshot davon) oder ein Foto ist; PDFs und Texte sind immer
 Dokumente. Das Ergebnis steht in `contents.kind`.
 
 Stufe 6 entwirft keine Ordnerstruktur, sondern bestimmt Merkmale. Unter
-**Settings** im Tester stehen die Sprache der Dateinamen und **About us**, ein
+**Settings** in der Oberfläche stehen die Sprache der Dateinamen und **About us**, ein
 Freitext darüber, wem das Archiv gehört; beides ist optional. Das Textmodell
 (`TEXT_MODEL`) erhält in einem Aufruf den Prompt
 `backend/paperlark/pipeline/prompts/facts.md` mit dieser Beschreibung, den
@@ -224,25 +277,42 @@ Paperlark prüft die Antwort und fragt bei Ablehnung einmal mit Begründung neu
 an. Attribute und Tags gehören zu den Originalbytes (`content_attributes`,
 `content_tags`); Korrekturen durch Nutzer (`source = 'user'`) bleiben bei einer
 neuen Extraktion erhalten. Auch der Partner gehört zu den Bytes
-(`contents.partner_id`); der Dateiname ist ein Vorschlag im Stufenergebnis. Ein
-bytegleicher Upload übernimmt Partner, Attribute, Tags und Dateinamen ohne
-Modellaufruf. Modell und Prompt-Version stehen im Stufenergebnis. Fotos
-erhalten ebenfalls Tags und Attribute aus ihrer Beschreibung, behalten aber
-ihren Originalnamen und das Aufnahmedatum.
+(`contents.partner_id`), ebenso der vorgeschlagene Dateiname
+(`contents.proposed_filename`). Ein bytegleicher Upload übernimmt Partner,
+Attribute, Tags und Dateinamen ohne Modellaufruf, wenn Modell und
+Prompt-Version übereinstimmen (`contents.facts_model`,
+`contents.facts_prompt_version`); ein erneuter Lauf desselben Uploads fragt das
+Modell erneut. Fotos
+erhalten ebenfalls Tags und Attribute aus ihrer Beschreibung; ihr
+Namensvorschlag ist Aufnahmedatum plus kurze Beschreibung.
 
-### Ablage (Stufe 7)
+### Ordner und Ablage (Stufen 7 und 8)
 
-`place_document` braucht kein Modell und keine Freigabe. Eine neue Datei
-erhält einmalig einen festen Ort in `documents`: Ordner „Partner/Jahr“
-(ohne Partner nur „Jahr“; Fotos „Jahr“ in der Mediathek), Jahr aus
-`document_date`, sonst aus dem Uploaddatum. Ist der Name im Ordner belegt,
-wird „ (2)“, „ (3)“ … vor der Endung ergänzt. Der Ort wird gespeichert, nicht
-abgeleitet: Ändern sich später Fakten, bleibt die Datei, wo sie ist. Gehört
-der Upload bereits zu einem Dokument (wiederholte Ausführung, später
-Bearbeitungen über den Sync-Client), behält das Dokument Ordner und Namen und
-zeigt nur auf den neuen Inhalt. Der Upload-Zustand wird `filed`.
+Die Ordner gehören dem Nutzer; Paperlark benennt keine. `register_document`
+legt jedes Upload einmal als Dokument an (wiederholte Ausführung findet
+dasselbe Dokument wieder). Namen sind je Ordner, in der Wurzel und je
+Fotomonat eindeutig; ein belegter Name erhält „ (2)“, „ (3)“ … vor der Endung.
 
-### Embeddings (Stufe 8)
+`match_folders` gibt dem Textmodell alle Ordnerpfade mit Beschreibung,
+gelerntem Profil (häufige Partner, Dokumentarten und Tags der von Hand
+abgelegten Dokumente) und den zuletzt abgelegten Dateinamen sowie eine
+Kurzfassung des Dokuments. Das Modell nennt Ordner, die sicher passen, und
+solche, die passen könnten, jeweils mit Begründung in der eingestellten
+Sprache; passt nichts sicher und ist das Thema neu, schlägt es einen neuen
+Ordner vor. Paperlark behält je Zweig den untersten (`Auto/Versicherung`
+statt `Auto`), lässt unbekannte Pfade weg und ändert nur automatische
+Zuordnungen: sichere kommen hinzu, nicht mehr gewählte fallen weg. Mögliche
+Ordner und neue Ordner werden Vorschläge für nicht zugeordnete Dokumente.
+Manuelle Zuordnungen und abgelehnte Ordner bleiben unberührt. Bilder der
+Mediathek, die das Modell als Dokument sieht, erhalten nur Vorschläge.
+
+Jede Bibliotheksänderung stößt den gebündelten Job `library.match` an. Er
+gleicht alle Dokumente ab, deren gespeicherter Fingerabdruck nicht mehr zum
+Ordnerstand passt: alle nach geänderten Ordnerdefinitionen, nicht zugeordnete
+auch nach Lernschritten. Antworten zu veraltetem Ordnerstand oder Inhalt
+verwirft Paperlark. Der Job ist fortsetzbar und läuft nie doppelt.
+
+### Embeddings (Stufe 9)
 
 `create_embeddings` braucht nur den Text aus Stufe 5, nicht Fakten oder Ablage.
 Der Text jeder Seite (bei Bildern samt Beschreibung) wird in Abschnitte von
@@ -252,16 +322,14 @@ Seitengrenze. `EMBEDDING_MODEL` (Standard `qwen3-embedding:0.6b`, 1024
 Dimensionen) bettet sie ein; Ergebnis ist `content_chunks` mit HNSW-Index für
 Kosinus-Ähnlichkeit. Fakten wie Partner oder Dokumentart werden bewusst nicht
 eingebettet; sie werden später direkt gefiltert. Bytegleiche Uploads übernehmen
-Abschnitte desselben Modells. Ein anderes Modell mit anderer Dimension braucht
+Abschnitte desselben Modells; ohne Text wird die Stufe übersprungen
+(`skipped`). Ein anderes Modell mit anderer Dimension braucht
 eine neue Migration.
 
-Das Feld **Semantic search** im Tester bettet die Anfrage mit der vom Modell
-erwarteten Anweisung ein und zeigt die zehn ähnlichsten Abschnitte mit Datei,
-Seite und Ähnlichkeit.
-
-Formatspezifische Validierung und technische Verarbeitung liegen gemeinsam unter
+Jede Stufe ist eine Klasse unter `backend/paperlark/pipeline/steps/`; der Runner
+`pipeline/runner.py` führt sie aus. Formatspezifische Erkennung, technische
+Verarbeitung und Textextraktion liegen gemeinsam unter
 `backend/paperlark/pipeline/formats/` in `image.py`, `pdf.py` und `text.py`.
-Die Stufenkoordination, Empfangsprüfung und Archivierung bleiben formatneutral.
 
 ### Lokale Entwicklungsdaten zurücksetzen
 
@@ -299,7 +367,8 @@ automatisch herunter. Der Download läuft beim Start im Hintergrund; seine Logs
 zeigen Fortschritt und Fehler. Das Modell bleibt im Docker-Volume `models`
 gespeichert. Auf dem Mac nutzt der Container die CPU, nicht die Apple-GPU;
 insbesondere Bildverarbeitung kann daher langsam sein. Schritt 5 verwendet
-Ollama über `http://ollama-cpu:11434`; `VISION_URL` ändert den Endpoint,
+Ollama über `http://ollama-cpu:11434`; `MODEL_URL` (früher `VISION_URL`, weiterhin
+akzeptiert) ändert den Endpoint aller Modellaufrufe,
 `VISION_MODEL` das Modell für Schritt 5, `TEXT_MODEL` das für Schritt 6 und
 `EMBEDDING_MODEL` das für Schritt 8, jeweils für API und Worker. `ollama-pull`
 lädt alle drei.

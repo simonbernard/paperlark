@@ -6,8 +6,10 @@ from email.parser import BytesHeaderParser
 from html.parser import HTMLParser
 from pathlib import Path
 
-from paperlark.pipeline.formats import recognized, rejected
-from paperlark.pipeline.ingest import StepResult
+from paperlark.pipeline.formats.base import (
+    Extracted, Format, Identification, Technical, recognized, rejected,
+)
+from paperlark.pipeline.types import Page
 
 TEXT_PREVIEW_CHARACTERS = 4000
 
@@ -20,7 +22,7 @@ def decode(content: bytes) -> tuple[str, str]:
     return content.decode(encoding), encoding
 
 
-def validate(content: bytes) -> StepResult:
+def validate(content: bytes) -> Identification:
     try:
         text, encoding = decode(content)
     except UnicodeError:
@@ -47,7 +49,7 @@ def validate(content: bytes) -> StepResult:
     )
 
 
-def extract_technical(content: bytes, filename: str) -> tuple[dict[str, object], bytes]:
+def technical(content: bytes, filename: str) -> Technical:
     text, encoding = decode(content)
     crlf = text.count("\r\n")
     metadata: dict[str, object] = {
@@ -66,7 +68,7 @@ def extract_technical(content: bytes, filename: str) -> tuple[dict[str, object],
     extension = Path(filename).suffix.lower()
     if extension:
         metadata["extension_hint"] = extension
-    return metadata, text[:TEXT_PREVIEW_CHARACTERS].encode("utf-8")
+    return Technical(metadata, text[:TEXT_PREVIEW_CHARACTERS].encode("utf-8"), ".txt")
 
 
 class HtmlText(HTMLParser):
@@ -106,12 +108,21 @@ class HtmlText(HTMLParser):
         return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-def extract_content(content: bytes, format: str) -> list[dict[str, object]]:
+def normalized(content: bytes) -> str:
     text, _encoding = decode(content)
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if format == "html":
-        parser = HtmlText()
-        parser.feed(text)
-        parser.close()
-        return [{"page": 1, "text": parser.text(), "source": "html"}]
-    return [{"page": 1, "text": text, "source": "plain"}]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def plain_content(content: bytes) -> Extracted:
+    return Extracted((Page(1, normalized(content), "plain"),))
+
+
+def html_content(content: bytes) -> Extracted:
+    parser = HtmlText()
+    parser.feed(normalized(content))
+    parser.close()
+    return Extracted((Page(1, parser.text(), "html"),))
+
+
+PLAIN = Format("text", ".txt", technical, plain_content)
+HTML = Format("html", ".html", technical, html_content)

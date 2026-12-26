@@ -1,10 +1,13 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import DEFAULT, patch
 from uuid import uuid4
 
-from paperlark.pipeline import ingest
+from paperlark.core.config import Settings
+from paperlark.pipeline.runner import Runner
+from paperlark.pipeline.steps import STEPS
+from paperlark.pipeline.steps.receive import check_source
+from paperlark.pipeline.types import Upload
 
 
 class ReceiveSourceTests(unittest.TestCase):
@@ -12,47 +15,28 @@ class ReceiveSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "upload"
             source.write_bytes(b"uploaded bytes")
-            upload = ingest.CompletedUpload(
-                upload_id=uuid4(),
-                source=source,
-                original_filename="document.pdf",
-                size_bytes=14,
-                declared_mime_type="application/pdf",
-            )
-            context = ingest.PipelineContext(source=source, upload=upload)
-
-            first = ingest.receive_source(context)
-            self.assertEqual(first.status, "succeeded")
-            self.assertEqual(ingest.receive_source(context), first)
+            upload = Upload(uuid4(), source, "document.pdf", 14, "application/pdf")
+            check_source(upload)
+            check_source(upload)
             self.assertEqual(source.read_bytes(), b"uploaded bytes")
             self.assertEqual(list(Path(directory).iterdir()), [source])
 
-    def test_source_without_completed_upload_receipt_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "completed upload receipt"):
-            ingest.receive_source(ingest.PipelineContext(source=Path("partial")))
-
-    def test_update_requires_file_identity_and_positive_revision(self):
+    def test_update_requires_document_and_positive_revision(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "upload"
             source.touch()
-            file_id = uuid4()
-            for target, revision in [(file_id, None), (None, 1), (file_id, 0)]:
+            document_id = uuid4()
+            for target, revision in [(document_id, None), (None, 1), (document_id, 0)]:
                 with self.subTest(target=target, revision=revision):
-                    upload = ingest.CompletedUpload(
+                    upload = Upload(
                         uuid4(), source, "document.pdf", 0,
-                        file_id=target, expected_revision=revision,
+                        document_id=target, expected_revision=revision,
                     )
                     with self.assertRaises(ValueError):
-                        ingest.receive_source(ingest.PipelineContext(source, upload))
-
-            upload = ingest.CompletedUpload(
-                uuid4(), source, "document.pdf", 0,
-                file_id=file_id, expected_revision=1,
-            )
-            self.assertEqual(
-                ingest.receive_source(ingest.PipelineContext(source, upload)).status,
-                "succeeded",
-            )
+                        check_source(upload)
+            check_source(Upload(
+                uuid4(), source, "document.pdf", 0, document_id=document_id, expected_revision=1,
+            ))
 
     def test_missing_truncated_directory_and_symlink_uploads_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -68,71 +52,25 @@ class ReceiveSourceTests(unittest.TestCase):
                 (link, 4, OSError),
             ]:
                 with self.subTest(path=path):
-                    upload = ingest.CompletedUpload(uuid4(), path, "document.pdf", size)
                     with self.assertRaises(error):
-                        ingest.receive_source(ingest.PipelineContext(path, upload))
+                        check_source(Upload(uuid4(), path, "document.pdf", size))
 
-    def test_mismatched_source_and_invalid_metadata_are_rejected(self):
-        source = Path("upload")
-        for path, name, size in [
-            (Path("different-upload"), "document.pdf", 4),
-            (source, "  ", 4),
-            (source, "document.pdf", -1),
-        ]:
-            with self.subTest(path=path, name=name, size=size):
-                upload = ingest.CompletedUpload(uuid4(), path, name, size)
+    def test_invalid_metadata_is_rejected(self):
+        for name, size in [("  ", 4), ("document.pdf", -1)]:
+            with self.subTest(name=name, size=size):
                 with self.assertRaises(ValueError):
-                    ingest.receive_source(ingest.PipelineContext(source, upload))
+                    check_source(Upload(uuid4(), Path("upload"), name, size))
 
 
-class PipelineSimulationTests(unittest.TestCase):
-    def test_simulation_visits_each_planned_stage_without_processing_the_file(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "document.pdf"
-            source.write_bytes(b"unchanged")
-
-            result = ingest.simulate_pipeline(source)
-
-            self.assertEqual(result.source, source)
-            self.assertEqual(
-                [step.step for step in result.steps],
-                [
-                    "receive_source",
-                    "identify_and_validate",
-                    "hash_and_store_original",
-                    "extract_technical_data",
-                    "extract_content",
-                    "extract_facts",
-                    "place_document",
-                    "create_embeddings",
-                ],
-            )
-            self.assertTrue(all(step.status == "not_implemented" for step in result.steps))
-            self.assertEqual(source.read_bytes(), b"unchanged")
-            self.assertEqual(list(Path(directory).iterdir()), [source])
-
-    def test_same_context_is_passed_to_each_stage(self):
-        source = Path("not-read.pdf")
-        stage_names = [
-            "receive_source",
-            "identify_and_validate",
-            "hash_and_store_original",
-            "extract_technical_data",
-            "extract_content",
-            "extract_facts",
-            "place_document",
-            "create_embeddings",
-        ]
-        with patch.multiple(
-            ingest,
-            **{name: DEFAULT for name in stage_names},
-        ) as stages:
-            ingest.simulate_pipeline(source)
-
-        contexts = [stages[name].call_args.args[0] for name in stage_names]
-        self.assertTrue(all(context is contexts[0] for context in contexts))
-        self.assertEqual(contexts[0].source, source)
-        self.assertTrue(all(stages[name].call_count == 1 for name in stage_names))
+class RequirementTests(unittest.TestCase):
+    def test_requirements_include_indirect_steps_in_nearest_first_order(self):
+        runner = Runner(None, Settings(database_url="unused"))  # type: ignore[arg-type]
+        by_name = {step.name: step for step in STEPS}
+        self.assertEqual(runner.requirements(by_name["match_folders"]), [
+            "register_document", "extract_facts", "extract_content", "extract_technical_data",
+            "hash_and_store_original", "identify_and_validate",
+        ])
+        self.assertEqual(runner.requirements(by_name["receive_source"]), [])
 
 
 if __name__ == "__main__":

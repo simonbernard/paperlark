@@ -5,7 +5,7 @@ services:
 
   app:
     environment:
-      PIPELINE_TESTER_ENABLED: "true"
+      DEV_API_ENABLED: "true"
     develop:
       watch:
         - action: sync+restart

@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import io
+import re
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 
 from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
-from paperlark.core.config import Settings
-from paperlark.pipeline.formats import VISION_SIZE, jpeg_preview, recognized, rejected
-from paperlark.pipeline.ingest import StepResult
-from paperlark.pipeline.vision import vision_page
+from paperlark.pipeline.formats.base import (
+    VISION_SIZE, Extracted, Format, Identification, Technical, jpeg_preview, recognized, rejected,
+)
 
 PHOTO_EXTENSIONS = {
     "JPEG": ".jpg",
@@ -25,11 +27,18 @@ PHOTO_EXTENSIONS = {
 }
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_PIXELS = 32_000_000
+EXIF_DATETIME_ORIGINAL = 36867
+EXIF_ORIENTATION = 274
+# Capture dates outside EXIF, e.g. in screenshots: XMP properties and PNG text chunks.
+XMP_DATE = re.compile(
+    r"(?:exif:DateTimeOriginal|photoshop:DateCreated|xmp:CreateDate)\s*(?:=\s*\"|>)\s*([^\"<]+)"
+)
+PNG_DATE_KEYS = ("Creation Time", "creation_time", "CreationTime")
 
 register_heif_opener(thumbnails=False)
 
 
-def validate(content: bytes) -> StepResult | None:
+def validate(content: bytes) -> Identification | None:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -72,7 +81,52 @@ def open_image(content: bytes) -> Iterator[tuple[Image.Image, str]]:
             yield image, format
 
 
-def extract_technical(content: bytes) -> tuple[dict[str, object], bytes]:
+def parse_exif_datetime(value: str) -> datetime | None:
+    """The capture time, unless missing or a placeholder such as 0000:00:00."""
+    try:
+        parsed = datetime.strptime(value.strip("\x00 "), "%Y:%m:%d %H:%M:%S")
+    except ValueError:
+        return None
+    return parsed if parsed.year >= 1800 else None
+
+
+def parse_metadata_datetime(value: str) -> datetime | None:
+    """An EXIF, ISO 8601, or RFC 1123 date, as found in XMP and PNG text chunks.
+
+    Like EXIF dates, it is the local time the value states; an offset is dropped
+    so the day does not shift to UTC.
+    """
+    value = value.strip("\x00 ")
+    parsed = parse_exif_datetime(value)
+    if parsed is None:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            try:
+                parsed = parsedate_to_datetime(value)
+            except (TypeError, ValueError, IndexError):
+                return None
+    return parsed.replace(tzinfo=None) if parsed.year >= 1800 else None
+
+
+def metadata_date(image: Image.Image) -> tuple[str, datetime] | None:
+    """The capture date from XMP or PNG text, with the raw value; None if absent."""
+    candidates: list[str] = []
+    xmp = image.info.get("XML:com.adobe.xmp") or image.info.get("xmp")
+    if isinstance(xmp, bytes):
+        xmp = xmp.decode("utf-8", "replace")
+    if isinstance(xmp, str):
+        candidates.extend(XMP_DATE.findall(xmp))
+    texts = getattr(image, "text", None) or {}
+    candidates.extend(str(texts[key]) for key in PNG_DATE_KEYS if key in texts)
+    for value in candidates:
+        parsed = parse_metadata_datetime(value)
+        if parsed is not None:
+            return value[:100], parsed
+    return None
+
+
+def technical(content: bytes, _filename: str) -> Technical:
     with open_image(content) as (image, format):
         metadata: dict[str, object] = {
             "format": format.lower(),
@@ -83,20 +137,33 @@ def extract_technical(content: bytes) -> tuple[dict[str, object], bytes]:
             "preview_frame": 0,
         }
         exif = image.getexif()
-        orientation = exif.get(274)
+        orientation = exif.get(EXIF_ORIENTATION)
         if isinstance(orientation, int):
             metadata["orientation"] = orientation
-        captured = exif.get(36867) or exif.get_ifd(ExifTags.IFD.Exif).get(36867)
+        captured = (
+            exif.get(EXIF_DATETIME_ORIGINAL)
+            or exif.get_ifd(ExifTags.IFD.Exif).get(EXIF_DATETIME_ORIGINAL)
+        )
+        captured_at = None
         if isinstance(captured, str):
             metadata["captured_at_exif"] = captured[:100]
+            captured_at = parse_exif_datetime(captured)
+        if captured_at is None and (found := metadata_date(image)) is not None:
+            metadata["captured_at_metadata"], captured_at = found
         with ImageOps.exif_transpose(image) as oriented:
             preview = jpeg_preview(oriented)
-    return metadata, preview
+    return Technical(metadata, preview, ".jpg", captured_at)
 
 
-def extract_content(content: bytes, settings: Settings) -> list[dict[str, object]]:
-    """One vision call for the first frame: visible text plus a description."""
-    with open_image(content) as (image, _format):
+def content(data: bytes) -> Extracted:
+    """The oriented first frame, for one vision call that reads and describes it."""
+    with open_image(data) as (image, _format):
         with ImageOps.exif_transpose(image) as oriented:
             jpeg = jpeg_preview(oriented, VISION_SIZE)
-    return [vision_page(settings, 1, jpeg)]
+    return Extracted(images=((1, jpeg),), may_be_photo=True)
+
+
+FORMATS = tuple(
+    Format(name.lower(), extension, technical, content)
+    for name, extension in PHOTO_EXTENSIONS.items()
+)

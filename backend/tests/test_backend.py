@@ -1,3 +1,4 @@
+import asyncio
 import os
 import subprocess
 import sys
@@ -16,8 +17,14 @@ from psycopg_pool import PoolTimeout
 from paperlark.core.config import Settings
 from paperlark.db.migrations import migrate, schema_is_current
 from paperlark.db.pool import create_pool
-from paperlark.jobs.queue import JobQueue
+from paperlark.intake import store_upload
+from paperlark.jobs.handlers import JobHandlers
+from paperlark.jobs.kinds import PROCESS_UPLOAD
+from paperlark.jobs.queue import JobQueue, enqueue_coalesced
 from paperlark.main import app
+from paperlark.pipeline.incoming import Incoming
+from paperlark.pipeline.runner import Runner
+from paperlark.pipeline.store import PipelineStore
 from paperlark.worker import process_job
 
 
@@ -60,20 +67,6 @@ def test_health_and_database_readiness(pool):
         assert client.get("/api/ready").status_code == 503
 
 
-def test_jobs_endpoint_paginates_and_exposes_job_details(pool):
-    queue = JobQueue(pool, 30)
-    ids = {str(queue.enqueue("system.echo", {"message": str(i)})) for i in range(3)}
-    with TestClient(app) as client:
-        first = client.get("/api/jobs?limit=2").json()
-        second = client.get("/api/jobs?limit=2&offset=2").json()
-        assert first["has_more"] is True
-        assert second["has_more"] is False
-        assert {job["id"] for job in first["items"] + second["items"]} == ids
-        assert first["items"][0]["payload"]["message"] in {"0", "1", "2"}
-        assert "lease_token" not in first["items"][0]
-        assert client.get("/api/jobs?limit=101").status_code == 422
-
-
 def test_schema_version_and_concurrent_migrations(pool):
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(lambda _: migrate(), range(2)))
@@ -98,9 +91,11 @@ def test_schema_version_and_concurrent_migrations(pool):
 
 
 def test_schema_enforces_facts_document_and_page_invariants(pool):
-    content_id, partner_id = uuid4(), uuid4()
+    content_id, partner_id, document_id = uuid4(), uuid4(), uuid4()
+    parent_id, child_id = uuid4(), uuid4()
     with pool.connection() as conn:
         conn.execute("DELETE FROM uploads")
+        conn.execute("DELETE FROM folders")
         conn.execute("DELETE FROM documents")
         conn.execute("DELETE FROM contents")
         conn.execute("DELETE FROM partners")
@@ -130,9 +125,19 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
         )
         conn.execute("UPDATE contents SET partner_id = %s WHERE id = %s", (partner_id, content_id))
         conn.execute(
-            "INSERT INTO documents (id, content_id, kind, folder, filename) "
-            "VALUES (%s, %s, 'document', 'Telekom/2024', 'Rechnung.pdf')",
-            (uuid4(), content_id),
+            "INSERT INTO documents (id, content_id, library, filename) "
+            "VALUES (%s, %s, 'documents', 'Rechnung.pdf')",
+            (document_id, content_id),
+        )
+        conn.execute("INSERT INTO folders (id, name) VALUES (%s, 'Auto')", (parent_id,))
+        conn.execute(
+            "INSERT INTO folders (id, parent_id, name) VALUES (%s, %s, 'Versicherung')",
+            (child_id, parent_id),
+        )
+        conn.execute(
+            "INSERT INTO memberships (document_id, folder_id, kind, filename) "
+            "VALUES (%s, %s, 'manual', 'Rechnung.pdf')",
+            (document_id, parent_id),
         )
         conn.execute("INSERT INTO content_tags (content_id, tag) VALUES (%s, 'Telefon')", (content_id,))
         keys = {
@@ -149,15 +154,21 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
     invalid = [
         ("INSERT INTO partners (id, name) VALUES (%s, 'TELEKOM')", (uuid4(),)),
         ("INSERT INTO partners (id, name) VALUES (%s, 'a/b')", (uuid4(),)),
+        *[
+            ("INSERT INTO folders (id, name) VALUES (%s, %s)", (uuid4(), name))
+            for name in ["", "a/b", " Auto", "..", "AUTO"]
+        ],
+        ("UPDATE folders SET parent_id = %s WHERE id = %s", (child_id, parent_id)),
         (
-            "INSERT INTO documents (id, content_id, kind, folder, filename) "
-            "VALUES (%s, %s, 'document', 'telekom/2024', 'RECHNUNG.pdf')",
+            "INSERT INTO memberships (document_id, folder_id, kind, filename) "
+            "VALUES (%s, %s, 'automatic', 'a/b.pdf')",
+            (document_id, child_id),
+        ),
+        (
+            "INSERT INTO documents (id, content_id, library, filename) "
+            "VALUES (%s, %s, 'photos', 'x.jpg')",
             (uuid4(), content_id),
         ),
-        *[
-            ("UPDATE documents SET folder = %s WHERE content_id = %s", (folder, content_id))
-            for folder in ["", "/Telekom", "Telekom/", "Telekom//2024", "Telekom/../x", " Telekom/2024"]
-        ],
         ("UPDATE content_attributes SET source = 'guess' WHERE content_id = %s", (content_id,)),
         (
             "INSERT INTO content_attributes (content_id, key, value) VALUES (%s, 'unknown_key', 'x')",
@@ -190,6 +201,7 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
                 conn.execute(statement, params)
 
     with pool.connection() as conn:
+        conn.execute("DELETE FROM folders")
         conn.execute("DELETE FROM documents")
         conn.execute("DELETE FROM contents")
         conn.execute("DELETE FROM partners")
@@ -197,7 +209,7 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
 
 def test_only_one_worker_claims_a_job(pool):
     queue = JobQueue(pool, 30)
-    job_id = queue.enqueue("system.echo", {"message": "hello"})
+    job_id = queue.enqueue("test.job", {"message": "hello"})
     barrier = threading.Barrier(2)
 
     def claim():
@@ -213,7 +225,7 @@ def test_only_one_worker_claims_a_job(pool):
 
 def test_expired_lease_is_reclaimed_and_old_worker_is_fenced(pool):
     queue = JobQueue(pool, 30)
-    job_id = queue.enqueue("system.echo", {"message": "hello"})
+    job_id = queue.enqueue("test.job", {"message": "hello"})
     original = queue.claim()
     assert original is not None
     with pool.connection() as conn:
@@ -231,7 +243,7 @@ def test_expired_lease_is_reclaimed_and_old_worker_is_fenced(pool):
 
 def test_failures_retry_and_expired_last_attempt_is_failed(pool):
     queue = JobQueue(pool, 30)
-    job_id = queue.enqueue("system.echo", {}, max_attempts=2)
+    job_id = queue.enqueue("test.job", {}, max_attempts=2)
     first = queue.claim()
     assert first is not None and queue.fail(first, "temporary failure")
     assert job_row(pool, job_id)["status"] == "queued"
@@ -252,11 +264,55 @@ def test_failures_retry_and_expired_last_attempt_is_failed(pool):
     assert job_row(pool, job_id)["status"] == "failed"
 
 
+def test_coalesced_job_runs_once_more_for_requests_while_running(pool):
+    queue = JobQueue(pool, 30)
+    job_id = uuid4()
+
+    def request():
+        with pool.connection() as conn:
+            enqueue_coalesced(conn, "test.coalesced", job_id, 0)
+
+    def expire_lease():
+        with pool.connection() as conn:
+            conn.execute(
+                "UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
+                (job_id,),
+            )
+
+    request()
+    request()
+    job = queue.claim()
+    assert job is not None and job.id == job_id
+    assert queue.claim() is None
+    request()
+    assert job_row(pool, job_id)["rerun"]
+    assert queue.complete(job, {})
+    assert (job_row(pool, job_id)["status"], job_row(pool, job_id)["rerun"]) == ("queued", False)
+    job = queue.claim()
+    assert job is not None and queue.complete(job, {})
+    assert job_row(pool, job_id)["status"] == "succeeded"
+    # A finished job is queued again; one lost in its last attempt keeps a pending request.
+    request()
+    with pool.connection() as conn:
+        conn.execute("UPDATE jobs SET max_attempts = 1 WHERE id = %s", (job_id,))
+    job = queue.claim()
+    assert job is not None
+    request()
+    expire_lease()
+    # Recovering the lost run queues it anew, so the same claim starts it again.
+    job = queue.claim()
+    assert job is not None and job.attempts == 1
+    assert queue.fail(job, "broken", retry=False)
+    assert job_row(pool, job_id)["status"] == "failed"
+    request()
+    assert (job_row(pool, job_id)["status"], job_row(pool, job_id)["last_error"]) == ("queued", None)
+
+
 def test_configured_max_attempts_applies_to_new_jobs(pool, monkeypatch):
     monkeypatch.setenv("WORKER_MAX_ATTEMPTS", "1")
     settings = Settings.from_env()
     queue = JobQueue(pool, 30, settings.worker_max_attempts)
-    job_id = queue.enqueue("system.echo", {})
+    job_id = queue.enqueue("test.job", {})
     job = queue.claim()
     assert job is not None and job.max_attempts == 1
     assert queue.fail(job, "failure")
@@ -269,64 +325,78 @@ def test_configured_max_attempts_applies_to_new_jobs(pool, monkeypatch):
 
 def test_long_job_renews_its_lease(pool, monkeypatch):
     queue = JobQueue(pool, 3)
-    job_id = queue.enqueue("system.echo", {})
+    job_id = queue.enqueue("test.job", {})
     job = queue.claim()
     assert job is not None
 
-    def slow_handler(kind, payload):
+    def slow_handler(job, fence):
         time.sleep(4)
         return {"finished": True}
 
-    monkeypatch.setattr("paperlark.worker.handle_job", slow_handler)
-    process_job(queue, job)
+    process_job(queue, job, slow_handler)
     row = job_row(pool, job_id)
     assert row["status"] == "succeeded"
     assert row["result"] == {"finished": True}
 
 
-def test_worker_records_handler_failure(pool):
+def test_permanent_handler_failure_is_not_retried(pool):
     queue = JobQueue(pool, 30)
-    job_id = queue.enqueue("unknown", {}, max_attempts=1)
+    job_id = queue.enqueue("unknown", {}, max_attempts=3)
     job = queue.claim()
     assert job is not None
-    process_job(queue, job)
+    process_job(queue, job, JobHandlers(Runner(pool, Settings.from_env())))
     row = job_row(pool, job_id)
-    assert row["status"] == "failed"
+    assert (row["status"], row["attempts"]) == ("failed", 1)
     assert "Unknown job kind" in row["last_error"]
 
 
 def test_worker_discards_result_after_losing_lease(pool, monkeypatch):
     queue = JobQueue(pool, 3)
-    job_id = queue.enqueue("system.echo", {})
+    job_id = queue.enqueue("test.job", {})
     job = queue.claim()
     assert job is not None
 
-    def slow_handler(kind, payload):
+    def slow_handler(job, fence):
         time.sleep(1.5)
         return {"stale": True}
 
-    monkeypatch.setattr("paperlark.worker.handle_job", slow_handler)
     monkeypatch.setattr(queue, "renew", lambda job: False)
-    process_job(queue, job)
+    process_job(queue, job, slow_handler)
     row = job_row(pool, job_id)
     assert row["status"] == "running"
     assert row["result"] is None
 
 
-def test_worker_process_handles_internal_job(pool):
+def test_worker_process_handles_a_queued_upload(pool, tmp_path):
     queue = JobQueue(pool, 30)
-    job_id = queue.enqueue("system.echo", {"message": "worker test"})
-    env = os.environ | {"WORKER_POLL_SECONDS": "0.1"}
+    store = PipelineStore(pool)
+
+    async def chunks():
+        yield b"7z\xbc\xaf\x27\x1c"
+
+    def enqueue(connection, upload):
+        queue.enqueue(
+            PROCESS_UPLOAD, {"upload_id": str(upload.id)}, job_id=upload.id, connection=connection,
+        )
+
+    upload = asyncio.run(store_upload(
+        Incoming(tmp_path), store, "archive.7z", None, chunks(), 1024, library="photos",
+        on_create=enqueue,
+    ))
+    env = os.environ | {"WORKER_POLL_SECONDS": "0.1", "DATA_DIR": str(tmp_path)}
     worker = subprocess.Popen([sys.executable, "-m", "paperlark.worker"], env=env)
     try:
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            row = job_row(pool, job_id)
+            row = job_row(pool, upload.id)
             if row["status"] in ("succeeded", "failed"):
                 break
             time.sleep(0.1)
         assert row["status"] == "succeeded"
-        assert row["result"] == {"message": "worker test"}
+        assert row["result"] == {"upload_id": str(upload.id), "state": "failed"}
+        assert (tmp_path / "failed" / "uploads" / str(upload.id) / "source").is_file()
     finally:
         worker.terminate()
         worker.wait(timeout=10)
+        with pool.connection() as conn:
+            conn.execute("DELETE FROM uploads WHERE id = %s", (upload.id,))
