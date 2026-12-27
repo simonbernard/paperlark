@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { LIBRARIES, REQUEST, message, request, type Folder, type Library } from "./api";
 
-  type Attribute = { key: string; value: string; source: string; value_date: string | null; value_number: string | null };
+  type Attribute = { key: string; value: string; value_date: string | null; value_number: string | null };
   type Step = {
     step: string;
     status: "succeeded" | "skipped" | "pending" | "failed";
@@ -18,8 +18,7 @@
     reused?: boolean;
     page_count?: number;
     sources?: Record<string, number>;
-    kind?: "document" | "photo";
-    facts?: { partner_id: string | null; partner_name: string | null; filename: string | null; attributes: Attribute[]; tags: string[] };
+    facts?: { filename: string | null; attributes: Attribute[]; tags: string[] };
     model?: string;
     prompt_version?: number;
     document_id?: string;
@@ -39,7 +38,7 @@
     upload_id: string;
     original_filename: string;
     size_bytes: number;
-    state: "received" | "processing" | "waiting" | "filed" | "failed";
+    state: "received" | "processing" | "filed" | "failed";
     steps: Step[];
   };
 
@@ -91,7 +90,7 @@
     busy = "upload";
     const params = new URLSearchParams({ filename: file.name, library, modified_at: localTime(file.lastModified) });
     if (target === "inbox") params.set("inbox", "true");
-    if (target === "folder" && library === "documents" && folder.trim()) params.set("folder", folder.trim());
+    if (target === "folder" && folder.trim()) params.set("folder", folder.trim());
     try {
       const created = await request<Upload>(`/api/uploads?${params}`, {
         method: "POST",
@@ -131,7 +130,7 @@
   }
 
   function where(item: Upload): string | null {
-    const registered = item.steps.find((step) => step.step === "register_document" && step.location);
+    const registered = item.steps.find((step) => step.step.startsWith("register_") && step.location);
     if (!registered) return null;
     return `${LIBRARIES[registered.library ?? "documents"]}: ${registered.location} / ${registered.filename}`;
   }
@@ -162,17 +161,17 @@
     <select bind:value={target}>
       <option value="inbox">Inbox (named and filed automatically)</option>
       <option value="root">Root (keeps its name)</option>
-      {#if library === "documents"}<option value="folder">Folder (keeps its name)</option>{/if}
+      <option value="folder">Folder (keeps its name)</option>
     </select>
   </label>
-  {#if target === "folder" && library === "documents"}
+  {#if target === "folder"}
     <label>
       Folder path (created if missing)
       <input list="folder-paths" placeholder="e.g. Auto/Versicherung" bind:value={folder} />
-      <datalist id="folder-paths">{#each folders as item (item.id)}<option value={item.path}></option>{/each}</datalist>
+      <datalist id="folder-paths">{#each folders.filter((item) => item.library === library) as item (item.id)}<option value={item.path}></option>{/each}</datalist>
     </label>
   {/if}
-  <button type="submit" disabled={!file || busy !== null || (target === "folder" && library === "documents" && !folder.trim())}>
+  <button type="submit" disabled={!file || busy !== null || (target === "folder" && !folder.trim())}>
     {busy === "upload" ? "Uploading…" : "Upload"}
   </button>
 </form>
@@ -214,23 +213,23 @@
                 {/if}
               {/if}
               {#if step.page_count !== undefined}
-                <p>{step.page_count} page(s) · {Object.entries(step.sources ?? {}).map(([source, count]) => `${source}: ${count}`).join(", ")}{#if step.kind} · Kind: <strong>{step.kind}</strong>{/if}</p>
+                <p>{step.page_count} page(s) · {Object.entries(step.sources ?? {}).map(([source, count]) => `${source}: ${count}`).join(", ")}</p>
               {/if}
               {#if step.facts}
-                <p>Partner: <strong>{step.facts.partner_name ?? "(none)"}</strong><br />Proposed file name: <code>{step.facts.filename}</code></p>
+                {#if step.facts.filename}<p>Proposed file name: <code>{step.facts.filename}</code></p>{/if}
                 {#if step.facts.attributes.length}
                   <table>
-                    <thead><tr><th>Key</th><th>Value</th><th>Typed</th><th>Source</th></tr></thead>
+                    <thead><tr><th>Key</th><th>Value</th><th>Typed</th></tr></thead>
                     <tbody>
                       {#each step.facts.attributes as attribute (attribute.key)}
-                        <tr><td><code>{attribute.key}</code></td><td>{attribute.value}</td><td>{attribute.value_date ?? attribute.value_number ?? ""}</td><td>{attribute.source}</td></tr>
+                        <tr><td><code>{attribute.key}</code></td><td>{attribute.value}</td><td>{attribute.value_date ?? attribute.value_number ?? ""}</td></tr>
                       {/each}
                     </tbody>
                   </table>
                 {/if}
                 {#if step.facts.tags.length}<p>Tags: {#each step.facts.tags as tag (tag)}<span class="tag">{tag}</span>{/each}</p>{/if}
               {/if}
-              {#if step.step === "register_document" && step.location}
+              {#if step.step.startsWith("register_") && step.location}
                 <p>{LIBRARIES[step.library ?? "documents"]}: {step.location} / <strong>{step.filename}</strong>{#if step.kept}<br />Known document{/if}</p>
               {/if}
               {#if step.folders}

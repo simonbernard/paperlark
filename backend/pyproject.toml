@@ -29,3 +29,11 @@ include = ["paperlark*"]
 [tool.setuptools.package-data]
 "paperlark.pipeline" = ["prompts/*.md"]
 "paperlark.library" = ["prompts/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Test helpers (api_case, fakes) and the repository's scripts are imported directly.
+pythonpath = ["tests", ".."]
+markers = [
+    "model: calls the configured models; runs only with PAPERLARK_MODEL_TESTS=1",
+]

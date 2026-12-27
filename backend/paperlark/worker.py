@@ -1,5 +1,6 @@
 import logging
 import signal
+import time
 from threading import Event, Thread
 from types import FrameType
 from typing import Any
@@ -11,12 +12,13 @@ from paperlark.core.config import Settings
 from paperlark.core.logging import configure_logging
 from paperlark.db.migrations import schema_is_current
 from paperlark.db.pool import create_pool
+from paperlark.jobs import library_match, upkeep
 from paperlark.jobs.handlers import Handler, JobHandlers, PermanentFailure
 from paperlark.jobs.queue import Job, JobQueue
-from paperlark.library import changes
 from paperlark.pipeline.runner import Runner
 
 logger = logging.getLogger(__name__)
+SWEEP_SECONDS = 600
 
 
 def process_job(queue: JobQueue, job: Job, handle: Handler) -> None:
@@ -77,7 +79,8 @@ def main() -> None:
     pool = create_pool(settings)
     pool.open(wait=True, timeout=10)
     queue = JobQueue(pool, settings.worker_lease_seconds, settings.worker_max_attempts)
-    handle = JobHandlers(Runner(pool, settings))
+    runner = Runner(pool, settings)
+    handle = JobHandlers(runner, queue)
     try:
         logger.info("Waiting for the current database schema")
         while not stop.is_set():
@@ -92,12 +95,16 @@ def main() -> None:
         # A deployment may change what is stale without any library change.
         try:
             with pool.connection() as connection:
-                changes.request_matching(connection, delay_seconds=0)
+                library_match.request(connection, delay_seconds=0)
         except (Error, PoolTimeout):
             logger.exception("Could not request library matching")
         logger.info("Worker started")
+        swept = 0.0
         while not stop.is_set():
             try:
+                if time.monotonic() - swept > SWEEP_SECONDS:
+                    swept = time.monotonic()
+                    upkeep.sweep_incoming(runner)
                 job = queue.claim()
                 if job is None:
                     stop.wait(settings.worker_poll_seconds)
@@ -106,6 +113,8 @@ def main() -> None:
             except (Error, PoolTimeout):
                 logger.exception("Worker database operation failed")
                 stop.wait(settings.worker_poll_seconds)
+            except OSError:
+                logger.exception("Could not sweep incoming uploads")
     finally:
         pool.close()
         logger.info("Worker stopped")

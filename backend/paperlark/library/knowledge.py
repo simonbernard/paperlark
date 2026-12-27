@@ -93,7 +93,9 @@ def digest(value: Any) -> str:
 
 # Active manual memberships of documents that are not deleted: what the user confirmed.
 CONFIRMED_FROM = "memberships AS m JOIN documents AS d ON d.id = m.document_id"
-CONFIRMED_WHERE = "m.kind = 'manual' AND NOT m.trashed AND d.deleted_at IS NULL"
+CONFIRMED_WHERE = (
+    "m.kind = 'manual' AND NOT m.trashed AND d.deleted_at IS NULL AND d.library = 'documents'"
+)
 
 
 def counted(connection: Connection[Row], value_sql: str, joins: str, limit: int) -> dict[UUID, tuple[tuple[str, int], ...]]:
@@ -116,17 +118,17 @@ def counted(connection: Connection[Row], value_sql: str, joins: str, limit: int)
 
 def profiles(connection: Connection[Row]) -> dict[UUID, Profile]:
     partners = counted(
-        connection, "p.name",
-        "JOIN contents AS c ON c.id = d.content_id JOIN partners AS p ON p.id = c.partner_id",
+        connection, "a.value",
+        "JOIN analysis_attributes AS a ON a.analysis_id = d.analysis_id AND a.key = 'partner'",
         TOP_PARTNERS,
     )
     types = counted(
         connection, "a.value",
-        "JOIN content_attributes AS a ON a.content_id = d.content_id AND a.key = 'document_type'",
+        "JOIN analysis_attributes AS a ON a.analysis_id = d.analysis_id AND a.key = 'document_type'",
         TOP_TYPES,
     )
     tags = counted(
-        connection, "t.tag", "JOIN content_tags AS t ON t.content_id = d.content_id", TOP_TAGS,
+        connection, "t.tag", "JOIN analysis_tags AS t ON t.analysis_id = d.analysis_id", TOP_TAGS,
     )
     return {
         folder_id: Profile(
@@ -157,7 +159,7 @@ def examples(connection: Connection[Row]) -> dict[UUID, tuple[str, ...]]:
 
 
 def load(connection: Connection[Row]) -> Knowledge:
-    return Knowledge(tuple(all_folders(connection)), profiles(connection), examples(connection))
+    return Knowledge(tuple(all_folders(connection, "documents")), profiles(connection), examples(connection))
 
 
 def stale(connection: Connection[Row], knowledge: Knowledge) -> list[UUID]:

@@ -17,14 +17,15 @@ from psycopg_pool import PoolTimeout
 from paperlark.core.config import Settings
 from paperlark.db.migrations import migrate, schema_is_current
 from paperlark.db.pool import create_pool
-from paperlark.intake import store_upload
 from paperlark.jobs.handlers import JobHandlers
 from paperlark.jobs.kinds import PROCESS_UPLOAD
 from paperlark.jobs.queue import JobQueue, enqueue_coalesced
 from paperlark.main import app
 from paperlark.pipeline.incoming import Incoming
+from paperlark.pipeline.intake import UploadRequest, store_upload
 from paperlark.pipeline.runner import Runner
 from paperlark.pipeline.store import PipelineStore
+from paperlark.pipeline.types import UploadTarget
 from paperlark.worker import process_job
 
 
@@ -91,47 +92,50 @@ def test_schema_version_and_concurrent_migrations(pool):
 
 
 def test_schema_enforces_facts_document_and_page_invariants(pool):
-    content_id, partner_id, document_id = uuid4(), uuid4(), uuid4()
+    content_id, document_id, run_id = uuid4(), uuid4(), uuid4()
     parent_id, child_id = uuid4(), uuid4()
     with pool.connection() as conn:
         conn.execute("DELETE FROM uploads")
         conn.execute("DELETE FROM folders")
         conn.execute("DELETE FROM documents")
         conn.execute("DELETE FROM contents")
-        conn.execute("DELETE FROM partners")
         conn.execute(
             "INSERT INTO contents (id, sha256, size_bytes, format, mime_type, archive_path) "
             "VALUES (%s, %s, 1, 'text', 'text/plain', 'archive/aa/a.original.txt')",
             (content_id, "a" * 64),
         )
-        conn.execute("INSERT INTO partners (id, name) VALUES (%s, 'Telekom')", (partner_id,))
         conn.execute(
-            "INSERT INTO content_pages (content_id, page, text, description, source, model) "
+            "INSERT INTO uploads (id, original_filename, size_bytes, library, content_id) "
+            "VALUES (%s, 'a.txt', 1, 'documents', %s)",
+            (run_id, content_id),
+        )
+        conn.execute("INSERT INTO analyses (id, library) VALUES (%s, 'documents')", (run_id,))
+        conn.execute(
+            "INSERT INTO analysis_pages (analysis_id, page, text, description, source, model) "
             "VALUES (%s, 1, 'Rechnung Telekom', 'Logo', 'vision', 'test-model')",
-            (content_id,),
+            (run_id,),
         )
         found = conn.execute(
-            "SELECT page FROM content_pages WHERE search @@ plainto_tsquery('simple', 'telekom logo')"
+            "SELECT page FROM analysis_pages WHERE search @@ plainto_tsquery('simple', 'telekom logo')"
         ).fetchall()
         assert [row["page"] for row in found] == [1]
         conn.execute(
-            "INSERT INTO content_attributes (content_id, key, value, value_number) "
+            "INSERT INTO analysis_attributes (analysis_id, key, value, value_number) "
             "VALUES (%s, 'amount', '12.50', 12.50)",
-            (content_id,),
+            (run_id,),
         )
         conn.execute(
-            "INSERT INTO content_attributes (content_id, key, value) VALUES (%s, 'document_number', '4711')",
-            (content_id,),
+            "INSERT INTO analysis_attributes (analysis_id, key, value) VALUES (%s, 'document_number', '4711')",
+            (run_id,),
         )
-        conn.execute("UPDATE contents SET partner_id = %s WHERE id = %s", (partner_id, content_id))
         conn.execute(
-            "INSERT INTO documents (id, content_id, library, filename) "
-            "VALUES (%s, %s, 'documents', 'Rechnung.pdf')",
-            (document_id, content_id),
+            "INSERT INTO documents (id, content_id, library, filename, analysis_id) "
+            "VALUES (%s, %s, 'documents', 'Rechnung.pdf', %s)",
+            (document_id, content_id, run_id),
         )
-        conn.execute("INSERT INTO folders (id, name) VALUES (%s, 'Auto')", (parent_id,))
+        conn.execute("INSERT INTO folders (id, library, name) VALUES (%s, 'documents', 'Auto')", (parent_id,))
         conn.execute(
-            "INSERT INTO folders (id, parent_id, name) VALUES (%s, %s, 'Versicherung')",
+            "INSERT INTO folders (id, library, parent_id, name) VALUES (%s, 'documents', %s, 'Versicherung')",
             (child_id, parent_id),
         )
         conn.execute(
@@ -139,23 +143,21 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
             "VALUES (%s, %s, 'manual', 'Rechnung.pdf')",
             (document_id, parent_id),
         )
-        conn.execute("INSERT INTO content_tags (content_id, tag) VALUES (%s, 'Telefon')", (content_id,))
+        conn.execute("INSERT INTO analysis_tags (analysis_id, tag) VALUES (%s, 'Telefon')", (run_id,))
         keys = {
             row["key"] for row in conn.execute("SELECT key FROM attribute_keys WHERE builtin").fetchall()
         }
         assert keys == {
             "document_type", "document_date", "amount", "currency", "document_number",
             "reference", "account_number", "item_id", "subject", "summary", "project", "event",
-            "person", "item", "location", "net_amount", "tax_amount", "period_start",
+            "partner", "person", "item", "location", "net_amount", "tax_amount", "period_start",
             "period_end", "due_date", "valid_from", "valid_until", "cancellation_deadline",
             "tax_year",
         }
 
     invalid = [
-        ("INSERT INTO partners (id, name) VALUES (%s, 'TELEKOM')", (uuid4(),)),
-        ("INSERT INTO partners (id, name) VALUES (%s, 'a/b')", (uuid4(),)),
         *[
-            ("INSERT INTO folders (id, name) VALUES (%s, %s)", (uuid4(), name))
+            ("INSERT INTO folders (id, library, name) VALUES (%s, 'documents', %s)", (uuid4(), name))
             for name in ["", "a/b", " Auto", "..", "AUTO"]
         ],
         ("UPDATE folders SET parent_id = %s WHERE id = %s", (child_id, parent_id)),
@@ -169,11 +171,11 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
             "VALUES (%s, %s, 'photos', 'x.jpg')",
             (uuid4(), content_id),
         ),
-        ("UPDATE content_attributes SET source = 'guess' WHERE content_id = %s", (content_id,)),
         (
-            "INSERT INTO content_attributes (content_id, key, value) VALUES (%s, 'unknown_key', 'x')",
-            (content_id,),
+            "INSERT INTO analysis_attributes (analysis_id, key, value) VALUES (%s, 'unknown_key', 'x')",
+            (run_id,),
         ),
+        ("UPDATE analyses SET library = 'photos', proposed_filename = 'x.jpg' WHERE id = %s", (run_id,)),
         (
             "INSERT INTO attribute_keys (key, value_type, description, labels) "
             "VALUES ('Bad Key', 'text', 'x', %s)",
@@ -185,12 +187,17 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
             (Jsonb({"de": "x"}),),
         ),
         (
-            "INSERT INTO content_pages (content_id, page, text, source) VALUES (%s, 2, 'x', 'vision')",
-            (content_id,),
+            "INSERT INTO analysis_pages (analysis_id, page, text, source) VALUES (%s, 2, 'x', 'vision')",
+            (run_id,),
         ),
         (
-            "INSERT INTO uploads (id, original_filename, size_bytes, expected_revision) "
-            "VALUES (%s, 'a.pdf', 1, 2)",
+            "INSERT INTO uploads (id, original_filename, size_bytes, library, expected_revision) "
+            "VALUES (%s, 'a.pdf', 1, 'documents', 2)",
+            (uuid4(),),
+        ),
+        (
+            "INSERT INTO uploads (id, origin, original_filename, size_bytes, library) "
+            "VALUES (%s, 'move', 'a.pdf', 1, 'documents')",
             (uuid4(),),
         ),
         ("INSERT INTO settings (language) VALUES ('fr')", ()),
@@ -202,9 +209,9 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
 
     with pool.connection() as conn:
         conn.execute("DELETE FROM folders")
+        conn.execute("DELETE FROM uploads")
         conn.execute("DELETE FROM documents")
         conn.execute("DELETE FROM contents")
-        conn.execute("DELETE FROM partners")
 
 
 def test_only_one_worker_claims_a_job(pool):
@@ -380,8 +387,8 @@ def test_worker_process_handles_a_queued_upload(pool, tmp_path):
         )
 
     upload = asyncio.run(store_upload(
-        Incoming(tmp_path), store, "archive.7z", None, chunks(), 1024, library="photos",
-        on_create=enqueue,
+        Incoming(tmp_path), store, UploadRequest("archive.7z", UploadTarget(library="photos")),
+        chunks(), 1024, on_create=enqueue,
     ))
     env = os.environ | {"WORKER_POLL_SECONDS": "0.1", "DATA_DIR": str(tmp_path)}
     worker = subprocess.Popen([sys.executable, "-m", "paperlark.worker"], env=env)
@@ -400,3 +407,16 @@ def test_worker_process_handles_a_queued_upload(pool, tmp_path):
         worker.wait(timeout=10)
         with pool.connection() as conn:
             conn.execute("DELETE FROM uploads WHERE id = %s", (upload.id,))
+
+
+def test_higher_priority_jobs_are_claimed_first(pool):
+    queue = JobQueue(pool, 30)
+    low = queue.enqueue("test.low", {})
+    high = queue.enqueue("test.high", {}, priority=10)
+    assert queue.waiting_above(0)
+    assert not queue.waiting_above(10)
+    claimed = queue.claim()
+    assert claimed is not None and (claimed.id, claimed.priority) == (high, 10)
+    assert not queue.waiting_above(0)
+    claimed = queue.claim()
+    assert claimed is not None and claimed.id == low

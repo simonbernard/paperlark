@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from psycopg import Connection
@@ -27,6 +27,7 @@ class FolderNotFound(LookupError):
 @dataclass(frozen=True)
 class Folder:
     id: UUID
+    library: Literal["documents", "photos"]
     parent_id: UUID | None
     name: str
     path: str
@@ -45,18 +46,21 @@ def valid_path(path: str) -> bool:
     return 1 <= len(path) <= MAX_PATH and all(valid_segment(part) for part in path.split("/"))
 
 
-def all_folders(connection: Connection[Row]) -> list[Folder]:
+def all_folders(connection: Connection[Row], library: str | None = None) -> list[Folder]:
+    """All folders with their paths; only one library's tree if given."""
     rows = connection.execute(
         """
         WITH RECURSIVE tree AS (
-            SELECT id, parent_id, name, description, name AS path
+            SELECT id, library, parent_id, name, description, name AS path
             FROM folders WHERE parent_id IS NULL
             UNION ALL
-            SELECT f.id, f.parent_id, f.name, f.description, t.path || '/' || f.name
+            SELECT f.id, f.library, f.parent_id, f.name, f.description, t.path || '/' || f.name
             FROM folders AS f JOIN tree AS t ON f.parent_id = t.id
         )
-        SELECT * FROM tree ORDER BY lower(path)
-        """
+        SELECT * FROM tree WHERE %(library)s::text IS NULL OR library = %(library)s
+        ORDER BY library, lower(path)
+        """,
+        {"library": library},
     ).fetchall()
     return [Folder(**row) for row in rows]
 
@@ -78,46 +82,64 @@ def related(path: str, other: str) -> bool:
     return path == other or other.startswith(path + "/") or path.startswith(other + "/")
 
 
-def child(connection: Connection[Row], parent_id: UUID | None, name: str) -> UUID | None:
+def child(
+    connection: Connection[Row], library: str, parent_id: UUID | None, name: str,
+) -> UUID | None:
     row = connection.execute(
         """
         SELECT id FROM folders
-        WHERE parent_id IS NOT DISTINCT FROM %s AND lower(name) = lower(%s)
+        WHERE library = %s AND parent_id IS NOT DISTINCT FROM %s AND lower(name) = lower(%s)
         """,
-        (parent_id, name),
+        (library, parent_id, name),
     ).fetchone()
     return row["id"] if row else None
 
 
+def at_path(connection: Connection[Row], library: str, path: str) -> Folder:
+    """The existing folder at this path of a library's tree (case-insensitive)."""
+    parent_id: UUID | None = None
+    for name in path.split("/"):
+        parent_id = child(connection, library, parent_id, name)
+        if parent_id is None:
+            raise FolderNotFound("Folder not found")
+    assert parent_id is not None
+    return get(connection, parent_id)
+
+
 def create(
     connection: Connection[Row], name: str, parent_id: UUID | None = None,
-    description: str | None = None,
+    description: str | None = None, library: str | None = None,
 ) -> Folder:
+    """A new folder; a subfolder belongs to its parent's library, a top-level one to documents by default."""
     changes.lock(connection)
     if not valid_segment(name):
         raise ValueError("Invalid folder name")
     if parent_id is not None:
-        get(connection, parent_id)
-    if child(connection, parent_id, name) is not None:
+        parent_library = get(connection, parent_id).library
+        if library not in (None, parent_library):
+            raise ValueError("A subfolder belongs to its parent's library")
+        library = parent_library
+    library = library or "documents"
+    if child(connection, library, parent_id, name) is not None:
         raise FolderConflict("A folder with this name already exists here")
     folder_id = uuid4()
     connection.execute(
-        "INSERT INTO folders (id, parent_id, name, description) VALUES (%s, %s, %s, %s)",
-        (folder_id, parent_id, name, description or None),
+        "INSERT INTO folders (id, library, parent_id, name, description) VALUES (%s, %s, %s, %s, %s)",
+        (folder_id, library, parent_id, name, description or None),
     )
     changes.record(connection, "folder.created", folder_id=folder_id)
     return get(connection, folder_id)
 
 
-def ensure_path(connection: Connection[Row], path: str) -> Folder:
-    """The folder at this path, creating missing folders as the user did locally."""
+def ensure_path(connection: Connection[Row], path: str, library: str = "documents") -> Folder:
+    """The folder at this path, creating missing ones (a proposed folder, a photo date folder)."""
     changes.lock(connection)
     if not valid_path(path):
         raise ValueError("Invalid folder path")
     parent_id: UUID | None = None
     for name in path.split("/"):
-        existing = child(connection, parent_id, name)
-        parent_id = existing if existing is not None else create(connection, name, parent_id).id
+        existing = child(connection, library, parent_id, name)
+        parent_id = existing if existing is not None else create(connection, name, parent_id, library=library).id
     assert parent_id is not None
     return get(connection, parent_id)
 
@@ -140,10 +162,11 @@ def update(
     if (new_name, new_parent, new_description) == (folder.name, folder.parent_id, folder.description):
         return folder
     if new_parent is not None:
-        get(connection, new_parent)
+        if get(connection, new_parent).library != folder.library:
+            raise ValueError("A folder stays in its library")
         if new_parent in subtree(connection, folder_id):
             raise FolderConflict("A folder cannot be moved into itself")
-    existing = child(connection, new_parent, new_name)
+    existing = child(connection, folder.library, new_parent, new_name)
     if existing is not None and existing != folder_id:
         raise FolderConflict("A folder with this name already exists here")
     connection.execute(
@@ -175,7 +198,7 @@ def subtree(connection: Connection[Row], folder_id: UUID) -> list[UUID]:
 
 
 def orphaned_by_deletion(connection: Connection[Row], folder_id: UUID) -> list[UUID]:
-    """Documents that are only in this folder or its subfolders."""
+    """Documents and photos that are only in this folder or its subfolders."""
     ids = subtree(connection, folder_id)
     rows = connection.execute(
         """
@@ -196,7 +219,10 @@ def orphaned_by_deletion(connection: Connection[Row], folder_id: UUID) -> list[U
 
 
 def delete(connection: Connection[Row], folder_id: UUID) -> list[UUID]:
-    """Delete a folder and its subfolders; documents found nowhere else go to the trash."""
+    """Delete a folder and its subfolders.
+
+    Documents and photos found nowhere else go to the trash.
+    """
     from paperlark.library import documents
 
     changes.lock(connection)

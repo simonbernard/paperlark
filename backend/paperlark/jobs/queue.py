@@ -20,23 +20,23 @@ FINISH = """
 
 def enqueue(
     connection: Connection, kind: str, payload: dict[str, Any], job_id: UUID | None = None,
-    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS, priority: int = 0,
 ) -> UUID:
     """Add a job within the caller's transaction; an existing job ID is kept."""
     job_id = job_id or uuid4()
     connection.execute(
         """
-        INSERT INTO jobs (id, kind, payload, max_attempts)
-        VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO NOTHING
+        INSERT INTO jobs (id, kind, payload, max_attempts, priority)
+        VALUES (%s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING
         """,
-        (job_id, kind, Jsonb(payload), max_attempts),
+        (job_id, kind, Jsonb(payload), max_attempts, priority),
     )
     return job_id
 
 
 def enqueue_coalesced(
     connection: Connection, kind: str, job_id: UUID, delay_seconds: float,
-    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS, priority: int = 0,
 ) -> None:
     """Ask a job that has no payload to run: once if it waits, once more if it runs.
 
@@ -45,8 +45,8 @@ def enqueue_coalesced(
     """
     connection.execute(
         """
-        INSERT INTO jobs (id, kind, payload, max_attempts, available_at)
-        VALUES (%s, %s, '{}', %s, now() + make_interval(secs => %s))
+        INSERT INTO jobs (id, kind, payload, max_attempts, priority, available_at)
+        VALUES (%s, %s, '{}', %s, %s, now() + make_interval(secs => %s))
         ON CONFLICT (id) DO UPDATE SET
             rerun = jobs.rerun OR jobs.status = 'running',
             status = CASE WHEN jobs.status IN ('succeeded', 'failed')
@@ -59,7 +59,7 @@ def enqueue_coalesced(
                 THEN NULL ELSE jobs.last_error END,
             updated_at = now()
         """,
-        (job_id, kind, max_attempts, delay_seconds),
+        (job_id, kind, max_attempts, priority, delay_seconds),
     )
 
 
@@ -71,6 +71,7 @@ class Job:
     attempts: int
     max_attempts: int
     lease_token: UUID
+    priority: int = 0
 
 
 class JobQueue:
@@ -83,15 +84,15 @@ class JobQueue:
 
     def enqueue(
         self, kind: str, payload: dict[str, Any], max_attempts: int | None = None,
-        job_id: UUID | None = None, connection: Connection | None = None,
+        job_id: UUID | None = None, connection: Connection | None = None, priority: int = 0,
     ) -> UUID:
         """Add a job; inside `connection` it commits together with the caller's changes."""
         if max_attempts is None:
             max_attempts = self.default_max_attempts
         if connection is not None:
-            return enqueue(connection, kind, payload, job_id, max_attempts)
+            return enqueue(connection, kind, payload, job_id, max_attempts, priority)
         with self.pool.connection() as conn:
-            return enqueue(conn, kind, payload, job_id, max_attempts)
+            return enqueue(conn, kind, payload, job_id, max_attempts, priority)
 
     def get(self, job_id: UUID) -> dict[str, Any] | None:
         with self.pool.connection() as conn:
@@ -127,7 +128,8 @@ class JobQueue:
                     lease_expires_at = now() + make_interval(secs => %s),
                     updated_at = now()
                 FROM candidate WHERE job.id = candidate.id
-                RETURNING job.id, job.kind, job.payload, job.attempts, job.max_attempts
+                RETURNING job.id, job.kind, job.payload, job.attempts, job.max_attempts,
+                    job.priority
                 """,
                 (token, self.lease_seconds),
             ).fetchone()
@@ -140,7 +142,23 @@ class JobQueue:
             attempts=row["attempts"],
             max_attempts=row["max_attempts"],
             lease_token=token,
+            priority=row["priority"],
         )
+
+    def waiting_above(self, priority: int) -> bool:
+        """Whether a job of higher priority could run now."""
+        with self.pool.connection() as conn:
+            return conn.execute(
+                """
+                SELECT 1 FROM jobs
+                WHERE priority > %s AND attempts < max_attempts AND (
+                    (status = 'queued' AND available_at <= now())
+                    OR (status = 'running' AND lease_expires_at <= now())
+                )
+                LIMIT 1
+                """,
+                (priority,),
+            ).fetchone() is not None
 
     def holds_lease(self, conn: Connection, job: Job) -> bool:
         """Lock the job row if this worker still holds its lease (fencing for result writes)."""

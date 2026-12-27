@@ -12,14 +12,17 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from paperlark.api.access import RequestHeader, require_dev_api
-from paperlark.intake import DocumentNotFound, IncompleteUpload, UploadTooLarge, store_upload
-from paperlark.jobs.kinds import PROCESS_UPLOAD
+from paperlark.api.files import preview_response
+from paperlark.jobs.fence import StaleRun
+from paperlark.jobs.kinds import PROCESS_UPLOAD, UPLOAD_PRIORITY
 from paperlark.jobs.queue import JobQueue
-from paperlark.pipeline.archive import read_preview
+from paperlark.library.documents import DocumentNotFound, RevisionConflict
+from paperlark.library.folders import FolderNotFound
+from paperlark.pipeline.intake import IncompleteUpload, UploadRequest, UploadTooLarge, store_upload
 from paperlark.pipeline.runner import Runner
 from paperlark.pipeline.store import content_ref
 from paperlark.pipeline.types import (
-    PrerequisiteMissing, StaleRun, StepError, Upload, UploadNotFound,
+    PrerequisiteMissing, StepError, StepNotFound, Upload, UploadNotFound, UploadTarget,
 )
 
 router = APIRouter(prefix="/uploads", dependencies=[Depends(require_dev_api)])
@@ -37,6 +40,20 @@ def database_unavailable(message: str, *args: object) -> HTTPException:
     return HTTPException(status_code=503, detail="Upload database is unavailable")
 
 
+def content_length(request: Request, limit: int) -> int | None:
+    if "content-length" not in request.headers:
+        return None
+    try:
+        size = int(request.headers["content-length"])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid Content-Length") from None
+    if size < 0:
+        raise HTTPException(status_code=400, detail="Invalid Content-Length")
+    if size > limit:
+        raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
+    return size
+
+
 @router.post("", status_code=201)
 async def upload(
     request: Request,
@@ -51,61 +68,48 @@ async def upload(
 ) -> dict[str, object]:
     """Accept a file and queue it for processing.
 
-    New files name their `library` and go to `folder` (created if missing), to
-    the root without a folder, or with `inbox` to the inbox: then Paperlark
-    names and files them. With `document_id` and `expected_revision` the upload
-    replaces that document's content and keeps its name and folders.
+    New files name their `library`, whose pipeline processes them, and go to an
+    existing `folder` of it, or without one to the root or a photo's date folder;
+    with `inbox`, Paperlark names and files documents. The media library takes
+    images only. With `document_id` and `expected_revision` the upload replaces
+    that document's content and keeps its name and folders; a document in the
+    trash is restored, one that changed meanwhile refuses it with 409.
     `modified_at` is when the client last changed the file, in its local time
     (an offset is ignored); photos without a capture date in their bytes are
     dated by it.
     """
-    if not filename.strip():
-        raise HTTPException(status_code=422, detail="Filename must not be blank")
-    if (document_id is None) != (expected_revision is None):
-        raise HTTPException(
-            status_code=422, detail="document_id and expected_revision belong together",
-        )
-    if (library is None) == (document_id is None) or (document_id is not None and inbox):
-        raise HTTPException(
-            status_code=422, detail="New uploads need a library; updates keep theirs",
-        )
-    if folder is not None and (library != "documents" or inbox):
-        raise HTTPException(
-            status_code=422, detail="Only documents outside the inbox go into a folder",
-        )
-    mime_type = request.headers.get("content-type")
-    if mime_type is not None and len(mime_type) > 255:
-        raise HTTPException(status_code=422, detail="Content-Type is too long")
     settings = request.app.state.settings
-    expected_size = None
-    if "content-length" in request.headers:
-        try:
-            expected_size = int(request.headers["content-length"])
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid Content-Length") from None
-        if expected_size < 0:
-            raise HTTPException(status_code=400, detail="Invalid Content-Length")
-        if expected_size > settings.pipeline_upload_max_bytes:
-            raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
+    received = UploadRequest(
+        filename=filename,
+        target=UploadTarget(
+            library=library, folder_path=folder.strip("/") if folder else None, inbox=inbox,
+            document_id=document_id, expected_revision=expected_revision,
+        ),
+        mime_type=request.headers.get("content-type"),
+        client_modified_at=modified_at.replace(tzinfo=None) if modified_at else None,
+    )
+    expected_size = content_length(request, settings.pipeline_upload_max_bytes)
     pipeline = runner(request)
     queue = JobQueue(request.app.state.pool, settings.worker_lease_seconds, settings.worker_max_attempts)
 
     def enqueue(connection: Connection, upload: Upload) -> None:
         queue.enqueue(
             PROCESS_UPLOAD, {"upload_id": str(upload.id)}, job_id=upload.id,
-            connection=connection,
+            connection=connection, priority=UPLOAD_PRIORITY,
         )
 
     try:
-        received = await store_upload(
-            pipeline.incoming, pipeline.store, filename, mime_type, request.stream(),
-            settings.pipeline_upload_max_bytes, expected_size, document_id, expected_revision,
-            library, folder.strip("/") if folder else None, inbox, enqueue,
-            client_modified_at=modified_at.replace(tzinfo=None) if modified_at else None,
+        stored = await store_upload(
+            pipeline.incoming, pipeline.store, received, request.stream(),
+            settings.pipeline_upload_max_bytes, expected_size, enqueue,
         )
-        return await run_in_threadpool(pipeline.describe, received.id)
+        return await run_in_threadpool(pipeline.describe, stored.id)
     except DocumentNotFound:
         raise HTTPException(status_code=404, detail="Document not found") from None
+    except FolderNotFound:
+        raise HTTPException(status_code=404, detail="Folder not found") from None
+    except RevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not persist upload") from None
     except UploadTooLarge as exc:
@@ -130,52 +134,38 @@ def upload_status(request: Request, upload_id: UUID) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Upload not found") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not load upload %s", upload_id) from None
-    except (OSError, ValueError):
-        logger.exception("Could not validate upload %s", upload_id)
-        raise HTTPException(status_code=409, detail="Stored upload is unavailable or invalid") from None
+    except ValueError:
+        logger.exception("Could not read the stored results of upload %s", upload_id)
+        raise HTTPException(status_code=409, detail="Stored upload results are invalid") from None
 
 
 @router.get("/{upload_id}/preview")
 def preview(request: Request, upload_id: UUID) -> Response:
-    """The bounded JPEG or plain-text preview of the upload's bytes from step 4."""
+    """The preview of the upload's bytes from the technical step."""
     pipeline = runner(request)
     try:
         pipeline.store.get(upload_id)
         with pipeline.store.connection() as connection:
             content = content_ref(connection, upload_id)
-        if content is None or content.preview_path is None:
-            raise HTTPException(status_code=404, detail="Preview is not available")
-        if request.headers.get("if-none-match") == f'"{content.sha256}"':
-            return Response(status_code=304)
-        data, mime_type = read_preview(request.app.state.settings.data_dir, content)
     except UploadNotFound:
         raise HTTPException(status_code=404, detail="Upload not found") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not load preview for %s", upload_id) from None
-    except (OSError, ValueError):
-        logger.exception("Could not read preview for %s", upload_id)
-        raise HTTPException(status_code=409, detail="Stored preview is unavailable or invalid") from None
-    return Response(data, media_type=mime_type, headers={
-        # Previews are written once per hash and never change for an upload.
-        "ETag": f'"{content.sha256}"',
-        "Cache-Control": "private, max-age=31536000, immutable",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; sandbox",
-    })
+    return preview_response(request, content)
 
 
 @router.post("/{upload_id}/steps/{step}")
 def run_step(
     request: Request, upload_id: UUID, step: str, _request_header: RequestHeader,
 ) -> dict[str, Any]:
-    """Run one step by hand; for development until the worker covers everything."""
+    """Run one step by hand, again if it already ran; for development and inspection."""
     pipeline = runner(request)
-    if step not in pipeline.steps:
-        raise HTTPException(status_code=404, detail="Pipeline step not found")
     try:
         return pipeline.run(upload_id, step)
     except UploadNotFound:
         raise HTTPException(status_code=404, detail="Upload not found") from None
+    except StepNotFound:
+        raise HTTPException(status_code=404, detail="Pipeline step not found") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not persist step %s for %s", step, upload_id) from None
     except PrerequisiteMissing as exc:

@@ -27,9 +27,7 @@ class Settings(BaseModel):
             "worker_poll_seconds": os.environ.get("WORKER_POLL_SECONDS", "2"),
             "worker_lease_seconds": os.environ.get("WORKER_LEASE_SECONDS", "60"),
             "worker_max_attempts": os.environ.get("WORKER_MAX_ATTEMPTS", "3"),
-            "model_url": os.environ.get(
-                "MODEL_URL", os.environ.get("VISION_URL", "http://ollama-cpu:11434")
-            ),
+            "model_url": os.environ.get("MODEL_URL", "http://ollama-cpu:11434"),
             "vision_model": os.environ.get("VISION_MODEL", "qwen3.5:9b"),
             "text_model": os.environ.get("TEXT_MODEL", "qwen3.5:9b"),
             "embedding_model": os.environ.get("EMBEDDING_MODEL", "qwen3-embedding:0.6b"),

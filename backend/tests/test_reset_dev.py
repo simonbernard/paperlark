@@ -32,7 +32,7 @@ def reset_environment(tmp_path, monkeypatch):
             return json.dumps(config)
         if args[0] == "ps":
             return "db-container\n"
-        if args[0] == "exec":
+        if args[0] in {"exec", "stop", "start"}:
             return ""
         raise AssertionError(f"Unexpected Compose call: {args}")
 
@@ -63,6 +63,9 @@ def test_reset_clears_only_selected_local_directories(reset_environment, tmp_pat
     assert (outside / "keep.txt").read_text() == "keep"
     assert [args[0] for args, _ in calls].count("exec") == 1
     assert next(sql for args, sql in calls if args[0] == "exec") == reset_dev.RESET_SQL
+    order = [args[0] for args, _ in calls if args[0] in {"stop", "exec", "start"}]
+    assert order == ["stop", "exec", "start"]
+    assert next(args for args, _ in calls if args[0] == "start") == ("start", "app", "worker")
 
 
 def test_cancelled_reset_does_not_change_data(reset_environment, monkeypatch):
@@ -91,7 +94,7 @@ def test_reset_rejects_external_mount_and_symlink(
 
 
 def test_database_failure_does_not_delete_files(reset_environment, monkeypatch):
-    data, _, _ = reset_environment
+    data, _, calls = reset_environment
     original_compose = reset_dev.compose
 
     def fail_database(*args, input_text=""):
@@ -103,6 +106,8 @@ def test_database_failure_does_not_delete_files(reset_environment, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: "RESET")
     assert reset_dev.main() == 1
     assert (data / "archive" / "original.txt").is_file()
+    # Stopped services are started again even when the reset fails.
+    assert [args[0] for args, _ in calls][-1] == "start"
 
 
 @pytest.mark.parametrize("directory_name", ["archive", "uploads"])
@@ -129,23 +134,21 @@ def test_reset_rechecks_directory_before_removing_files(
     assert (outside / "keep.txt").read_text() == "keep"
 
 
-def test_reset_sql_preserves_schema_and_migration_state():
+def test_reset_sql_drops_the_schema_and_migration_recreates_it():
     if os.environ.get("PAPERLARK_TEST_DATABASE") != "1":
         pytest.fail("Tests require an isolated database and PAPERLARK_TEST_DATABASE=1")
     migrate()
-    with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
-        connection.execute("CREATE TABLE reset_future_test (value integer)")
-        connection.execute("INSERT INTO reset_future_test VALUES (1)")
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
         connection.execute(
             "INSERT INTO jobs (id, kind, payload) VALUES (%s, 'system.echo', '{}')",
             (uuid4(),),
         )
-        version_before = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        seeds_before = connection.execute("SELECT count(*) FROM attribute_keys").fetchone()
         connection.execute(reset_dev.RESET_SQL)
-        assert connection.execute("SELECT count(*) FROM attribute_keys").fetchone() == seeds_before
-        assert seeds_before is not None and seeds_before[0] > 0
+        assert connection.execute(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
+        ).fetchone() == (0,)
+    migrate()
+    with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
         assert connection.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
-        assert connection.execute("SELECT count(*) FROM reset_future_test").fetchone() == (0,)
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == version_before
-        connection.execute("DROP TABLE reset_future_test")
+        seeds = connection.execute("SELECT count(*) FROM attribute_keys").fetchone()
+        assert seeds is not None and seeds[0] > 0

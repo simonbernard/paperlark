@@ -1,4 +1,7 @@
-"""Step 4: read technical metadata and store a bounded preview next to the original."""
+"""Step 3 of both pipelines: read technical metadata and store a bounded preview next to the original.
+
+Both depend on the bytes alone and are stored with the content.
+"""
 
 from __future__ import annotations
 
@@ -25,7 +28,6 @@ class Extracted:
 
 class ExtractTechnicalData(Step[Original, Extracted]):
     name = "extract_technical_data"
-    requires = ("hash_and_store_original",)
     failure = (
         "technical_extraction_failed",
         "Could not read technical metadata or store the preview; original retained for retry.",
@@ -33,7 +35,7 @@ class ExtractTechnicalData(Step[Original, Extracted]):
     content_scoped = True
 
     def load(self, context: StepContext) -> Original:
-        return load_original(context.store, context.data_dir, context.upload.id)
+        return load_original(context.store, context.settings.data_dir, context.upload.id)
 
     def run(self, context: StepContext, input: Original) -> Extracted:
         format = formats.get(input.content.format)
@@ -43,11 +45,11 @@ class ExtractTechnicalData(Step[Original, Extracted]):
                 "Technical extraction for this format is not implemented yet.",
             )
         try:
-            technical = format.technical(input.data, context.upload.original_filename)
+            technical = format.technical(input.data)
         except formats.PARSE_ERRORS:
             raise ValueError("Could not read technical metadata or generate the preview") from None
         path = write_preview(
-            context.data_dir, input.content, technical.preview_extension, technical.preview,
+            context.settings.data_dir, input.content, technical.preview_extension, technical.preview,
         )
         return Extracted(technical, path)
 

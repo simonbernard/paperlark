@@ -1,10 +1,11 @@
 """Documents as users see them: a name, a library, and memberships in folders.
 
 A document of the documents library without an active membership lies in the
-root; photos lie in the media library by day. A document is *open* while nobody
-decided where it belongs: in the root, or an image of a document in the media
-library whose library the user has not confirmed. Every function that changes
-data takes the library write lock first (`changes.lock`).
+root. A photo is always in exactly one folder of the media library: one the
+user chose, or the date folder ("YYYY/YYYY-MM") of the day it was taken. A
+document is *open* while nobody decided where it belongs, i.e. in the root.
+Every function that changes data takes the library write lock first
+(`changes.lock`).
 """
 
 from __future__ import annotations
@@ -19,10 +20,10 @@ from uuid import UUID, uuid4
 
 from psycopg import Connection
 
-from paperlark.library import changes
-from paperlark.pipeline.types import Library, StepFailed
+from paperlark.library import changes, folders
 
 Row = dict[str, Any]
+Library = Literal["documents", "photos"]
 MembershipKind = Literal["manual", "automatic", "rejected"]
 INVALID_NAME = re.compile(r"[/\\\x00-\x1f\x7f]")
 MAX_NAME = 255
@@ -34,6 +35,10 @@ class DocumentNotFound(LookupError):
     pass
 
 
+class RevisionConflict(Exception):
+    """The document changed since the client read the revision it expects."""
+
+
 @dataclass(frozen=True)
 class Document:
     id: UUID
@@ -43,13 +48,13 @@ class Document:
     revision: int
     inbox: bool
     taken_on: date | None
-    library_confirmed: bool
+    analysis_id: UUID | None
     deleted_at: datetime | None
     created_at: datetime
 
 
 COLUMNS = (
-    "id, content_id, filename, library, revision, inbox, taken_on, library_confirmed, "
+    "id, content_id, filename, library, revision, inbox, taken_on, analysis_id, "
     "deleted_at, created_at"
 )
 
@@ -77,17 +82,26 @@ def unique_name(filename: str, taken: set[str]) -> str:
 
 
 def photo_path(day: date) -> str:
-    """The media library folder of a day, e.g. "2024/2024-06"; derived, never stored."""
+    """The date folder of a day in the media library, e.g. "2024/2024-06"."""
     return f"{day:%Y}/{day:%Y-%m}"
 
 
 def day_in(path: str, current: date) -> date:
-    """The day a photo moved into `path` gets: same day of month, clamped to the month."""
+    """The day of a photo in the folder at `path`.
+
+    In a date folder it is the same day of that month, clamped to the month's
+    end; any other folder keeps the day.
+    """
     match = PHOTO_PATH.fullmatch(path)
     if match is None or match[1] != match[2] or not 1 <= int(match[3]) <= 12:
-        raise ValueError("Photo folders are YYYY/YYYY-MM")
+        return current
     year, month = int(match[2]), int(match[3])
     return date(year, month, min(current.day, calendar.monthrange(year, month)[1]))
+
+
+def date_folder(connection: Connection[Row], day: date) -> UUID:
+    """The date folder of a day, created if missing."""
+    return folders.ensure_path(connection, photo_path(day), "photos").id
 
 
 def get(
@@ -121,44 +135,23 @@ def in_root_condition(alias: str = "d") -> str:
     """
 
 
-def document_image_condition(alias: str = "d") -> str:
-    """A media library item the vision model sees as a document, unless the user kept it."""
-    return f"""
-        {alias}.library = 'photos' AND NOT {alias}.library_confirmed AND EXISTS (
-            SELECT 1 FROM contents AS dc WHERE dc.id = {alias}.content_id AND dc.kind = 'document'
-        )
-    """
-
-
 def matchable_condition(alias: str = "d") -> str:
-    """Documents the folder match considers; photos only if they show a document."""
-    return f"""
-        {alias}.deleted_at IS NULL
-        AND ({alias}.library = 'documents' OR ({document_image_condition(alias)}))
-    """
+    """Documents the folder match considers: analyzed, in the documents library, not deleted."""
+    return (
+        f"{alias}.library = 'documents' AND {alias}.deleted_at IS NULL "
+        f"AND {alias}.analysis_id IS NOT NULL"
+    )
 
 
 def open_condition(alias: str = "d") -> str:
     """Nobody decided yet where the document belongs; only open documents get suggestions."""
-    return f"(({in_root_condition(alias)}) OR ({alias}.deleted_at IS NULL AND {document_image_condition(alias)}))"
+    return in_root_condition(alias)
 
 
 def names_in_root(connection: Connection[Row], exclude: UUID) -> set[str]:
     rows = connection.execute(
         f"SELECT lower(d.filename) AS name FROM documents AS d WHERE {in_root_condition()} AND d.id <> %s",
         (exclude,),
-    ).fetchall()
-    return {row["name"] for row in rows}
-
-
-def names_in_month(connection: Connection[Row], day: date, exclude: UUID) -> set[str]:
-    rows = connection.execute(
-        """
-        SELECT lower(filename) AS name FROM documents
-        WHERE library = 'photos' AND deleted_at IS NULL AND id <> %s
-            AND date_trunc('month', taken_on) = date_trunc('month', %s::date)
-        """,
-        (exclude, day),
     ).fetchall()
     return {row["name"] for row in rows}
 
@@ -180,16 +173,11 @@ def active_folder_ids(connection: Connection[Row], document_id: UUID) -> list[UU
 
 
 def settle(connection: Connection[Row], document_id: UUID) -> None:
-    """Give a document that ends up in the root or a photo month a free name there."""
+    """Give a document that ends up in the root a free name there."""
     document = get(connection, document_id)
-    if document.library == "photos":
-        assert document.taken_on is not None
-        taken = names_in_month(connection, document.taken_on, document_id)
-    elif document.inbox or active_folder_ids(connection, document_id):
+    if document.library == "photos" or document.inbox or active_folder_ids(connection, document_id):
         return
-    else:
-        taken = names_in_root(connection, document_id)
-    filename = unique_name(document.filename, taken)
+    filename = unique_name(document.filename, names_in_root(connection, document_id))
     if filename != document.filename:
         set_filename(connection, document_id, filename)
 
@@ -198,7 +186,10 @@ def create(
     connection: Connection[Row], content_id: UUID, library: Library, filename: str, *,
     inbox: bool = False, taken_on: date | None = None, folder_id: UUID | None = None,
 ) -> Document:
-    """Create a document; with `folder_id` it starts there as the user's choice."""
+    """Create a document; with `folder_id` it starts there as the user's choice.
+
+    A photo always starts in a folder: the one given, else its date folder.
+    """
     changes.lock(connection)
     if not valid_name(filename):
         raise ValueError("Invalid file name")
@@ -211,6 +202,9 @@ def create(
         (document_id, content_id, filename, library, inbox, taken_on),
     )
     changes.record(connection, "document.created", document_id=document_id)
+    if folder_id is None and library == "photos":
+        assert taken_on is not None
+        folder_id = date_folder(connection, taken_on)
     if folder_id is not None:
         add_membership(connection, document_id, folder_id, "manual")
     settle(connection, document_id)
@@ -221,11 +215,19 @@ def add_membership(
     connection: Connection[Row], document_id: UUID, folder_id: UUID, kind: MembershipKind,
     reason: str | None = None,
 ) -> bool:
-    """Put a document into a folder; automatic never overrides a user's choice."""
+    """Put a document into a folder; automatic never overrides a user's choice.
+
+    A photo is in exactly one folder: putting it into another moves it there.
+    """
     changes.lock(connection)
     document = get(connection, document_id)
-    if document.library != "documents":
-        raise ValueError("Only documents can be in folders")
+    folder = connection.execute("SELECT library FROM folders WHERE id = %s", (folder_id,)).fetchone()
+    if folder is None or folder["library"] != document.library:
+        raise ValueError("The folder belongs to the other library")
+    if document.library == "photos":
+        if kind != "manual":
+            raise ValueError("Only the user puts photos into folders")
+        leave_folders(connection, document_id, except_folder=folder_id)
     existing = connection.execute(
         "SELECT kind FROM memberships WHERE document_id = %s AND folder_id = %s",
         (document_id, folder_id),
@@ -267,6 +269,21 @@ def remove_automatic(connection: Connection[Row], document_id: UUID, folder_id: 
     return True
 
 
+def leave_folders(
+    connection: Connection[Row], document_id: UUID, except_folder: UUID | None = None,
+) -> None:
+    """Take the document out of all its folders (but one), forgetting rejections too."""
+    removed = connection.execute(
+        """
+        DELETE FROM memberships WHERE document_id = %s AND folder_id IS DISTINCT FROM %s
+        RETURNING folder_id
+        """,
+        (document_id, except_folder),
+    ).fetchall()
+    for row in removed:
+        changes.record(connection, "membership.removed", document_id=document_id, folder_id=row["folder_id"])
+
+
 def reject(
     connection: Connection[Row], document_id: UUID, folder_id: UUID, keep: bool = False,
 ) -> None:
@@ -274,9 +291,12 @@ def reject(
 
     Removing it from its last folder deletes it, unless `keep` leaves it in the
     root. A deleted document keeps that membership, so restoring puts it back.
+    A photo is always in one folder; it can only be moved or deleted.
     """
     changes.lock(connection)
     document = get(connection, document_id)
+    if document.library == "photos":
+        raise ValueError("A photo is always in a folder; move it or delete it")
     others = [item for item in active_folder_ids(connection, document_id) if item != folder_id]
     if not others and not keep and folder_id in active_folder_ids(connection, document_id):
         soft_delete(connection, document_id)
@@ -326,22 +346,16 @@ def rename(connection: Connection[Row], document_id: UUID, filename: str) -> Doc
     return get(connection, document_id)
 
 
-def move_photo(connection: Connection[Row], document_id: UUID, path: str) -> Document:
-    """A photo moved to another month folder corrects its date taken."""
-    changes.lock(connection)
+def redate(connection: Connection[Row], document_id: UUID, folder_id: UUID) -> None:
+    """A photo moved into another month's date folder was taken in that month."""
     document = get(connection, document_id)
-    if document.library != "photos":
-        raise ValueError("Only photos have a date folder")
     assert document.taken_on is not None
-    day = day_in(path, document.taken_on)
-    if photo_path(day) == photo_path(document.taken_on):
-        return document
-    connection.execute(
-        "UPDATE documents SET taken_on = %s, updated_at = now() WHERE id = %s", (day, document_id),
-    )
-    changes.record(connection, "document.dated", document_id=document_id)
-    settle(connection, document_id)
-    return get(connection, document_id)
+    day = day_in(folders.path_of(connection, folder_id), document.taken_on)
+    if day != document.taken_on:
+        connection.execute(
+            "UPDATE documents SET taken_on = %s, updated_at = now() WHERE id = %s", (day, document_id),
+        )
+        changes.record(connection, "document.dated", document_id=document_id)
 
 
 def soft_delete(connection: Connection[Row], document_id: UUID) -> None:
@@ -381,79 +395,124 @@ def restore(connection: Connection[Row], document_id: UUID) -> Document:
             (filename, document_id, row["folder_id"]),
         )
     changes.record(connection, "document.restored", document_id=document_id)
+    if document.library == "photos" and not active_folder_ids(connection, document_id):
+        # Its folder was deleted meanwhile.
+        assert document.taken_on is not None
+        add_membership(connection, document_id, date_folder(connection, document.taken_on), "manual")
     settle(connection, document_id)
     return get(connection, document_id)
+
+
+def check_revision(connection: Connection[Row], document_id: UUID, expected_revision: int) -> None:
+    """Whether new content for the document may still be accepted at this revision.
+
+    A document in the trash accepts it too: a new version restores it.
+    """
+    if get(connection, document_id, include_deleted=True).revision != expected_revision:
+        raise RevisionConflict("The document changed since this upload was prepared.")
 
 
 def replace_content(
     connection: Connection[Row], document_id: UUID, content_id: UUID, expected_revision: int,
 ) -> Document:
-    """Point a known document at new content if nobody changed it since the upload began."""
+    """Point a known document at new content if nobody changed it since the upload began.
+
+    An edit wins over a deletion: a document in the trash is restored first.
+    Equal content means this or a previous run already applied the update.
+    """
     changes.lock(connection)
-    updated = connection.execute(
-        """
-        UPDATE documents SET revision = revision + 1, content_id = %s, updated_at = now(),
-            matched_definitions = NULL, matched_knowledge = NULL
-        WHERE id = %s AND revision = %s AND content_id <> %s AND deleted_at IS NULL
-        RETURNING id
-        """,
-        (content_id, document_id, expected_revision, content_id),
-    ).fetchone()
     document = get(connection, document_id, include_deleted=True)
+    if document.content_id != content_id and document.revision != expected_revision:
+        raise RevisionConflict("The document changed since this upload was prepared.")
     if document.deleted_at is not None:
-        raise StepFailed("document_deleted", "The document was deleted; restore it to update it.")
-    if updated is not None:
+        restore(connection, document_id)
+    if document.content_id != content_id:
+        connection.execute(
+            """
+            UPDATE documents SET revision = revision + 1, content_id = %s, updated_at = now(),
+                matched_definitions = NULL, matched_knowledge = NULL
+            WHERE id = %s
+            """,
+            (content_id, document_id),
+        )
         changes.record(connection, "document.content", document_id=document_id)
-    elif document.content_id != content_id:
-        # Equal content means this or a previous run already applied the update.
-        raise StepFailed("revision_conflict", "The document changed since this upload was prepared.")
-    return document
+    return get(connection, document_id)
 
 
 def put_in_folder(connection: Connection[Row], document_id: UUID, folder_id: UUID) -> None:
-    """The user's choice of a folder; an item of the media library moves to the documents."""
+    """The user's choice of a folder of the document's library.
+
+    A photo moved into another month's date folder gets that month as its date.
+    """
     changes.lock(connection)
+    if folders.get(connection, folder_id).library != get(connection, document_id).library:
+        raise ValueError("The folder belongs to the other library")
     if get(connection, document_id).library == "photos":
-        move_to_documents(connection, document_id)
+        redate(connection, document_id, folder_id)
     add_membership(connection, document_id, folder_id, "manual")
     settle(connection, document_id)
 
 
-def move_to_documents(connection: Connection[Row], document_id: UUID) -> Document:
-    """The user takes an image out of the media library; it gets the proposed name.
+def change_library(
+    connection: Connection[Row], document_id: UUID, library: Library, folder_id: UUID | None = None,
+) -> Document:
+    """The user moves a document to the other library; only the user ever does.
 
-    The caller files it and then settles its name where it ends up.
+    It keeps its name and goes into `folder_id`, or else into the root or its
+    date folder. Its folders, suggestions, and analysis belong to the old
+    library and are dropped; the new library's pipeline analyzes it anew.
     """
     changes.lock(connection)
     document = get(connection, document_id)
-    if document.library == "documents":
-        return document
-    proposed = connection.execute(
-        "SELECT proposed_filename FROM contents WHERE id = %s", (document.content_id,),
-    ).fetchone()
-    filename = proposed["proposed_filename"] if proposed and proposed["proposed_filename"] else None
-    # As a document it is matched anew: it may now also be filed automatically.
+    if document.library == library:
+        raise ValueError("The document is already in this library")
+    if folder_id is not None and folders.get(connection, folder_id).library != library:
+        raise ValueError("The folder belongs to the other library")
+    leave_folders(connection, document_id)
+    connection.execute("DELETE FROM suggestions WHERE document_id = %s", (document_id,))
+    taken_on = None
+    if library == "photos":
+        row = connection.execute(
+            "SELECT captured_at FROM contents WHERE id = %s", (document.content_id,),
+        ).fetchone()
+        taken_on = (row["captured_at"] if row and row["captured_at"] else document.created_at).date()
     connection.execute(
         """
-        UPDATE documents SET library = 'documents', taken_on = NULL, library_confirmed = true,
-            filename = %s, matched_definitions = NULL, matched_knowledge = NULL, updated_at = now()
+        UPDATE documents SET library = %s, taken_on = %s, inbox = false, analysis_id = NULL,
+            matched_definitions = NULL, matched_knowledge = NULL, updated_at = now()
         WHERE id = %s
         """,
-        (filename if filename and valid_name(filename) else document.filename, document_id),
+        (library, taken_on, document_id),
     )
+    if document.analysis_id is not None:
+        connection.execute("DELETE FROM analyses WHERE id = %s", (document.analysis_id,))
     changes.record(connection, "document.moved", document_id=document_id)
+    if library == "photos":
+        assert taken_on is not None
+        target = folder_id or date_folder(connection, taken_on)
+        redate(connection, document_id, target)
+        add_membership(connection, document_id, target, "manual")
+    elif folder_id is not None:
+        add_membership(connection, document_id, folder_id, "manual")
+    settle(connection, document_id)
     return get(connection, document_id)
 
 
-def confirm_library(connection: Connection[Row], document_id: UUID) -> Document:
-    """The user keeps the document in its library; it is no longer open there."""
-    changes.lock(connection)
-    get(connection, document_id)
+def attach_analysis(connection: Connection[Row], document_id: UUID, analysis_id: UUID) -> None:
+    """Make a run's analysis the document's current one; the previous one is dropped."""
+    previous = get(connection, document_id, include_deleted=True).analysis_id
+    if previous == analysis_id:
+        return
     connection.execute(
-        "UPDATE documents SET library_confirmed = true, updated_at = now() WHERE id = %s",
-        (document_id,),
+        """
+        UPDATE documents SET analysis_id = %s, matched_definitions = NULL,
+            matched_knowledge = NULL, updated_at = now()
+        WHERE id = %s
+        """,
+        (analysis_id, document_id),
     )
-    return get(connection, document_id)
+    if previous is not None:
+        connection.execute("DELETE FROM analyses WHERE id = %s", (previous,))
 
 
 def stamp_match(
@@ -524,19 +583,18 @@ def list_trash(connection: Connection[Row]) -> list[Row]:
 
 
 def detail(connection: Connection[Row], document_id: UUID) -> Row:
-    from paperlark.library.folders import all_folders
-
     document = get(connection, document_id, include_deleted=True)
     content = connection.execute(
         """
-        SELECT c.sha256, c.size_bytes, c.format, c.mime_type, c.kind, c.preview_path,
-               c.captured_at, p.name AS partner_name
-        FROM contents AS c LEFT JOIN partners AS p ON p.id = c.partner_id
+        SELECT c.sha256, c.size_bytes, c.format, c.mime_type, c.preview_path,
+               c.captured_at, a.value AS partner_name
+        FROM contents AS c
+        LEFT JOIN analysis_attributes AS a ON a.analysis_id = %s AND a.key = 'partner'
         WHERE c.id = %s
         """,
-        (document.content_id,),
+        (document.analysis_id, document.content_id),
     ).fetchone()
-    paths = {folder.id: folder.path for folder in all_folders(connection)}
+    paths = {folder.id: folder.path for folder in folders.all_folders(connection)}
     memberships = connection.execute(
         """
         SELECT folder_id, kind, filename, reason, trashed, updated_at FROM memberships
@@ -547,8 +605,8 @@ def detail(connection: Connection[Row], document_id: UUID) -> Row:
     return {
         "id": document.id, "filename": document.filename, "library": document.library,
         "revision": document.revision, "inbox": document.inbox, "taken_on": document.taken_on,
-        "library_confirmed": document.library_confirmed,
-        "path": photo_path(document.taken_on) if document.taken_on is not None else None,
+        # False while the pipeline of the library it was moved to analyzes it.
+        "analyzed": document.analysis_id is not None,
         "deleted_at": document.deleted_at, "created_at": document.created_at,
         "content": content,
         "memberships": sorted(

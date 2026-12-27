@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from dataclasses import asdict
 from pathlib import Path
-from unittest.mock import patch
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -21,31 +20,24 @@ from paperlark.api.uploads import router as uploads_router
 from paperlark.core.config import Settings
 from paperlark.db.migrations import migrate
 from paperlark.db.pool import create_pool
+from fakes import FakeModelClient
 from paperlark.library.matching import MatchAnswer
-from paperlark.pipeline.models import OllamaClient
+from paperlark.pipeline.analysis import load_pages
+from paperlark.pipeline.facts.answer import DocumentFactsAnswer, PhotoFactsAnswer
 from paperlark.pipeline.runner import Runner
-from paperlark.pipeline.steps.facts import FactsAnswer
-from paperlark.pipeline.store import PipelineStore, load_pages
+from paperlark.pipeline.store import PipelineStore
+from paperlark.pipeline.vision import PageReading, PhotoDescription
 
 HEADERS = {"X-Paperlark-Request": "1", "Content-Type": "text/plain"}
 TESTER = {"X-Paperlark-Request": "1"}
 
 
-def fake_embed(_model, texts):
-    """Deterministic 1024-dimensional vectors: texts mentioning "Rechnung" point one way."""
-    return [
-        [1.0, 0.0] + [0.0] * 1022 if "rechnung" in text.lower() else [0.0, 1.0] + [0.0] * 1022
-        for text in texts
-    ]
-
-
 def facts_answer(**changes):
     values = {
-        "partner_id": None,
-        "new_partner_name": "Telekom",
         "document_type": "invoice",
         "document_date": "2024-12-03",
         "attributes": [
+            {"key": "partner", "value": "Telekom"},
             {"key": "document_number", "value": "4711"},
             {"key": "amount", "value": "12.50"},
             {"key": "currency", "value": "EUR"},
@@ -58,7 +50,19 @@ def facts_answer(**changes):
         "tags": ["Telefon"],
         "filename": "2024-12-03 Telekom Rechnung 4711",
     }
-    return FactsAnswer.model_validate({**values, **changes})
+    return DocumentFactsAnswer.model_validate({**values, **changes})
+
+
+def photo_facts_answer(**changes):
+    values = {
+        "attributes": [{"key": "subject", "value": "Wiese"}],
+        "new_keys": [],
+        "tags": ["Natur"],
+    }
+    return PhotoFactsAnswer.model_validate({**values, **changes})
+
+
+MEADOW = PhotoDescription(description="Green meadow", visible_text="")
 
 
 def match_answer(*paths, possible=(), no=(), new_folder=None):
@@ -94,14 +98,13 @@ class ApiTestCase(unittest.TestCase):
             connection.execute("DELETE FROM folders")
             connection.execute("DELETE FROM documents")
             connection.execute("DELETE FROM contents")
-            connection.execute("DELETE FROM partners")
             connection.execute("DELETE FROM attribute_keys WHERE NOT builtin")
             connection.execute("DELETE FROM settings")
             connection.execute("DELETE FROM changes")
             connection.execute("DELETE FROM dismissed_folder_paths")
         self.store = PipelineStore(self.pool)
-        # Unpatched model calls would reach this unused address and fail.
-        self.models = OllamaClient("http://127.0.0.1:9")
+        self.models = FakeModelClient()
+        self.script()
         self.app = FastAPI()
         self.app.state.pool = self.pool
         self.app.state.models = self.models
@@ -147,24 +150,26 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["upload_id"]
 
-    def answers(self, facts=None, folders=(), possible=(), new_folder=None, no=()):
-        """A fake model that answers each schema: facts, or the given folder paths."""
-        def generate_json(model, prompt, schema, images=None):
-            if schema is FactsAnswer:
-                return facts or facts_answer()
-            if schema is MatchAnswer:
-                return match_answer(*folders, possible=possible, no=no, new_folder=new_folder)
-            raise AssertionError(f"Unexpected schema {schema}")
-        return generate_json
-
-    def process(
-        self, upload_id, facts=None, folders=(), vision=None, possible=(), new_folder=None, no=(),
+    def script(
+        self, facts=None, folders=(), possible=(), new_folder=None, no=(), vision=None,
+        photo=None, photo_facts=None,
     ):
-        answers = self.answers(facts, folders, possible, new_folder, no)
-        with patch.object(self.models, "generate_json", side_effect=answers), \
-                patch.object(self.models, "embed", side_effect=fake_embed), \
-                patch("paperlark.pipeline.vision.transcribe", return_value=vision):
-            return self.runner.process(UUID(upload_id))
+        """Set the fake model's answers: facts and folder matches of documents, what a
+        document image reads (`vision`), and a photo's description and facts."""
+        self.models.answers[DocumentFactsAnswer] = facts or facts_answer()
+        self.models.answers[MatchAnswer] = match_answer(
+            *folders, possible=possible, no=no, new_folder=new_folder,
+        )
+        if vision is not None:
+            self.models.answers[PageReading] = vision
+        else:
+            self.models.answers.pop(PageReading, None)
+        self.models.answers[PhotoDescription] = photo or MEADOW
+        self.models.answers[PhotoFactsAnswer] = photo_facts or photo_facts_answer()
+
+    def process(self, upload_id, **answers):
+        self.script(**answers)
+        return self.runner.process(UUID(upload_id))
 
     def document_of(self, upload_id):
         document_id = self.store.get(UUID(upload_id))["document_id"]

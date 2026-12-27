@@ -7,32 +7,14 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIRECTORIES = ("archive", "failed", "uploads")
 
+# The whole schema goes; the API recreates it from the migration when it starts.
 RESET_SQL = """
 SET lock_timeout = '5s';
 SET statement_timeout = '30s';
-DO $$
-DECLARE
-    table_names text;
-BEGIN
-    SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ' ORDER BY c.relname)
-    INTO table_names
-    FROM pg_class AS c
-    JOIN pg_namespace AS n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
-        AND c.relkind IN ('r', 'p')
-        AND c.relname NOT IN ('alembic_version', 'attribute_keys')
-        AND NOT EXISTS (
-            SELECT 1 FROM pg_depend AS d
-            WHERE d.classid = 'pg_class'::regclass
-                AND d.objid = c.oid
-                AND d.refclassid = 'pg_extension'::regclass
-                AND d.deptype = 'e'
-        );
-    IF table_names IS NOT NULL THEN
-        EXECUTE 'TRUNCATE TABLE ' || table_names || ' RESTART IDENTITY';
-    END IF;
-END $$;
+DROP SCHEMA public CASCADE;
+CREATE SCHEMA public;
 """
+SERVICES = ("app", "worker")
 
 
 def compose(*args: str, input_text: str = "") -> str:
@@ -92,30 +74,43 @@ def clear_files(data: Path) -> None:
                 shutil.rmtree(entry)
 
 
+def running_services() -> list[str]:
+    return [
+        service for service in SERVICES
+        if compose("ps", "--quiet", "--status", "running", service).strip()
+    ]
+
+
 def main() -> int:
     try:
         data = check_preconditions()
         print(
-            "WARNING: This permanently deletes all rows in public database tables "
-            "except alembic_version, the attribute key vocabulary, and "
-            "extension-owned tables, and all files in:"
+            "WARNING: This permanently deletes the database schema with all its data "
+            "and all files in:"
         )
         for name in DATA_DIRECTORIES:
             print(f"  {data / name}")
-        print("Originals are included. The database schema, .env and model volume are retained.")
-        print("Running workers may write new data during or after the reset.")
+        print("Originals are included. .env and the model volume are retained.")
+        print("App and worker are stopped meanwhile; the app recreates the schema on start.")
         if input("Type RESET to continue: ") != "RESET":
             print("Reset cancelled.")
             return 1
         data = check_preconditions()
-        compose(
-            "exec", "-T", "db", "sh", "-c",
-            'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
-            input_text=RESET_SQL,
-        )
-        print("Database records removed. Clearing files...")
-        clear_files(data)
-        print("Reset complete.")
+        services = running_services()
+        if services:
+            compose("stop", *services)
+        try:
+            compose(
+                "exec", "-T", "db", "sh", "-c",
+                'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
+                input_text=RESET_SQL,
+            )
+            print("Database schema removed. Clearing files...")
+            clear_files(data)
+        finally:
+            if services:
+                compose("start", *services)
+        print("Reset complete." + ("" if services else " Start the app to recreate the schema."))
         return 0
     except (OSError, EOFError, ValueError, KeyError, RuntimeError) as exc:
         print(f"Reset failed: {exc}", file=sys.stderr)

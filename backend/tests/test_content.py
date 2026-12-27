@@ -9,10 +9,12 @@ from PIL import Image
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from paperlark.pipeline.models import OllamaClient
-from paperlark.pipeline.steps.content import ExtractContent
-from paperlark.pipeline.types import Page, StepFailed
-from paperlark.pipeline.vision import VisionResult, transcribe
+from fakes import FakeModelClient
+from paperlark.core.models import OllamaClient
+from paperlark.pipeline.steps.documents.content import ExtractContent
+from paperlark.pipeline.steps.photos.describe import DescribePhoto
+from paperlark.pipeline.types import Page
+from paperlark.pipeline.vision import PageReading, PhotoDescription, read_page
 from pipeline_helpers import SETTINGS, Archived
 
 CLIENT = OllamaClient(SETTINGS.model_url)
@@ -45,18 +47,26 @@ class ContentExtractionTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.data_dir = Path(self.temporary.name)
+        self.models = FakeModelClient()
 
-    def extract(self, content, filename):
-        return Archived(self.data_dir, content, filename, models=CLIENT).run(ExtractContent())
+    def extract(self, content, filename, step=None):
+        archived = Archived(self.data_dir, content, filename, models=self.models)
+        return archived.run(step or ExtractContent())
+
+    def images(self, schema=PageReading):
+        """Sizes of the images sent to the vision model."""
+        sizes = []
+        for call in self.models.calls_for(schema):
+            with Image.open(io.BytesIO(call.images[0])) as image:
+                sizes.append((image.format, image.size))
+        return sizes
 
     def test_plain_text_and_markdown_are_stored_without_model(self):
         for filename in ["note.txt", "note.md", "rows.csv"]:
             with self.subTest(filename=filename):
-                with patch("paperlark.pipeline.vision.transcribe") as vision:
-                    result = self.extract("# Grüße\r\nZeile 2".encode(), filename)
-                vision.assert_not_called()
-                self.assertEqual(result.kind, "document")
-                self.assertEqual(result.pages, (Page(1, "# Grüße\nZeile 2", "plain"),))
+                result = self.extract("# Grüße\r\nZeile 2".encode(), filename)
+                self.assertEqual(self.models.calls, [])
+                self.assertEqual(result, (Page(1, "# Grüße\nZeile 2", "plain"),))
 
     def test_html_keeps_visible_text_and_drops_scripts(self):
         html = (
@@ -65,55 +75,40 @@ class ContentExtractionTests(unittest.TestCase):
             "<li>B</li></ul></body></html>"
         )
         result = self.extract(html.encode(), "page.html")
-        self.assertEqual(result.pages, (Page(1, "Rechnung\n\nBetrag: 12 €\n\nA\n\nB", "html"),))
+        self.assertEqual(result, (Page(1, "Rechnung\n\nBetrag: 12 €\n\nA\n\nB", "html"),))
 
     def test_pdf_uses_text_layer_and_sends_only_blank_pages_to_vision(self):
-        calls = []
-
-        def fake_transcribe(models, model, jpeg):
-            with Image.open(io.BytesIO(jpeg)) as image:
-                calls.append((image.format, image.size))
-            return VisionResult(visible_text="Scanned text", description="Stamp", kind="photo")
-
+        self.models.answers[PageReading] = PageReading(visible_text="Scanned text", description="Stamp")
         content = pdf_with_pages("First page", None, "Third page")
-        with patch("paperlark.pipeline.vision.transcribe", side_effect=fake_transcribe):
-            result = self.extract(content, "mixed.pdf")
-        self.assertEqual(calls, [("JPEG", (1200, 1600))])
-        self.assertEqual(result.kind, "document")
+        result = self.extract(content, "mixed.pdf")
+        self.assertEqual(self.images(), [("JPEG", (1200, 1600))])
         self.assertEqual(
-            [(page.page, page.source) for page in result.pages],
+            [(page.page, page.source) for page in result],
             [(1, "text_layer"), (2, "vision"), (3, "text_layer")],
         )
-        self.assertIn("First page", result.pages[0].text)
+        self.assertIn("First page", result[0].text)
         self.assertEqual(
-            result.pages[1], Page(2, "Scanned text", "vision", "Stamp", SETTINGS.vision_model),
+            result[1], Page(2, "Scanned text", "vision", "Stamp", SETTINGS.vision_model),
         )
 
-    def test_image_uses_one_oriented_vision_call(self):
+    def test_an_image_is_read_as_a_page_or_described_as_a_photo_in_one_oriented_call(self):
         buffer = io.BytesIO()
         exif = Image.Exif()
         exif[274] = 6
         with Image.new("RGB", (3000, 1500), "white") as image:
             image.save(buffer, format="JPEG", exif=exif)
-        calls = []
-
-        def fake_transcribe(models, model, jpeg):
-            with Image.open(io.BytesIO(jpeg)) as image:
-                calls.append(image.size)
-            return VisionResult(visible_text="", description="A white wall", kind="photo")
-
-        with patch("paperlark.pipeline.vision.transcribe", side_effect=fake_transcribe):
-            result = self.extract(buffer.getvalue(), "photo.jpg")
-        self.assertEqual(calls, [(1024, 2048)])
-        self.assertEqual(result.kind, "photo")
-        self.assertEqual(
-            result.pages, (Page(1, "", "vision", "A white wall", SETTINGS.vision_model),),
+        self.models.answers[PageReading] = PageReading(visible_text="Kassenbon", description="")
+        self.models.answers[PhotoDescription] = PhotoDescription(
+            description="A white wall", visible_text="",
         )
-
-    def test_unsupported_format_never_succeeds(self):
-        with self.assertRaises(StepFailed) as failure:
-            self.extract(b"PK\x03\x04", "document.docx")
-        self.assertEqual(failure.exception.code, "content_format_not_supported")
+        page = self.extract(buffer.getvalue(), "scan.jpg")
+        photo = self.extract(buffer.getvalue(), "photo.jpg", DescribePhoto())
+        self.assertEqual(
+            (self.images(), self.images(PhotoDescription)),
+            ([("JPEG", (1024, 2048))], [("JPEG", (1024, 2048))]),
+        )
+        self.assertEqual(page, (Page(1, "Kassenbon", "vision", None, SETTINGS.vision_model),))
+        self.assertEqual(photo, Page(1, "", "vision", "A white wall", SETTINGS.vision_model))
 
 
 class VisionClientTests(unittest.TestCase):
@@ -128,38 +123,31 @@ class VisionClientTests(unittest.TestCase):
             self.assertEqual(body["images"], ["anBlZw=="])
             self.assertIs(body["think"], False)
             self.assertEqual(body["options"], {"temperature": 0})
-            self.assertEqual(
-                set(body["format"]["required"]), {"visible_text", "description", "kind"}
-            )
+            self.assertEqual(set(body["format"]["required"]), {"visible_text", "description"})
             self.assertIn("original language", body["prompt"])
             return self.respond({"response": json.dumps(
-                {"visible_text": "Rechnung\n12,50 €", "description": "Logo", "kind": "document"}
+                {"visible_text": "Rechnung\n12,50 €", "description": "Logo"}
             )})
 
-        with patch("paperlark.pipeline.models.urllib.request.urlopen", side_effect=fake_urlopen):
-            result = transcribe(CLIENT, SETTINGS.vision_model, b"jpeg")
-        self.assertEqual(result, VisionResult(
-            visible_text="Rechnung\n12,50 €", description="Logo", kind="document",
-        ))
+        with patch("paperlark.core.models.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = read_page(CLIENT, SETTINGS.vision_model, b"jpeg")
+        self.assertEqual(result, PageReading(visible_text="Rechnung\n12,50 €", description="Logo"))
 
     def test_invalid_responses_are_rejected_without_exposing_content(self):
         for response in [
             {"response": json.dumps({"description": "x"})},
             {"response": json.dumps({"visible_text": None, "description": "x"})},
-            {"response": json.dumps({"visible_text": "x", "description": "x", "kind": "x"})},
-            {"response": json.dumps(
-                {"visible_text": "x", "description": "x", "kind": "photo", "tags": []}
-            )},
+            {"response": json.dumps({"visible_text": "x", "description": "x", "tags": []})},
             {"response": "private text, not JSON"},
             {"unexpected": True},
         ]:
             with self.subTest(response=response):
                 with patch(
-                    "paperlark.pipeline.models.urllib.request.urlopen",
+                    "paperlark.core.models.urllib.request.urlopen",
                     return_value=self.respond(response),
                 ):
                     with self.assertRaisesRegex(ValueError, "invalid response") as error:
-                        transcribe(CLIENT, SETTINGS.vision_model, b"jpeg")
+                        read_page(CLIENT, SETTINGS.vision_model, b"jpeg")
                 self.assertNotIn("private text", str(error.exception))
 
 

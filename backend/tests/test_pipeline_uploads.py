@@ -11,19 +11,22 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from PIL import Image
 
-from api_case import HEADERS, TESTER, ApiTestCase, facts_answer, fake_embed
+from api_case import HEADERS, TESTER, ApiTestCase, facts_answer, photo_facts_answer
 from paperlark.api.uploads import router
-from paperlark.intake import store_upload
+from paperlark.jobs.fence import StaleRun
 from paperlark.jobs.handlers import JobHandlers
 from paperlark.jobs.kinds import PROCESS_UPLOAD
 from paperlark.jobs.queue import JobQueue
+from paperlark.jobs.upkeep import sweep_incoming
 from paperlark.pipeline import formats
+from paperlark.pipeline.facts.answer import DocumentFactsAnswer as FactsAnswer, PhotoFactsAnswer
+from paperlark.pipeline.facts.prompt import DOCUMENT_PROMPT_VERSION, PHOTO_PROMPT_VERSION
 from paperlark.pipeline.formats.base import Extracted
 from paperlark.pipeline.incoming import Incoming
-from paperlark.pipeline.steps.facts import PROMPT_VERSION
+from paperlark.pipeline.intake import UploadRequest, store_upload
 from paperlark.pipeline.store import PipelineStore
-from paperlark.pipeline.types import Page, StaleRun
-from paperlark.pipeline.vision import VisionResult
+from paperlark.pipeline.types import Page, UploadTarget
+from paperlark.pipeline.vision import PhotoDescription
 from paperlark.worker import process_job
 
 
@@ -39,17 +42,15 @@ class PipelineUploadTests(ApiTestCase):
             (self.data_dir / "uploads" / upload_id / "source").read_bytes(), b"test"
         )
         self.assertFalse((self.data_dir / "test.txt").exists())
-        self.assertEqual(result["steps"][0], {"step": "receive_source", "status": "succeeded"})
-        self.assertEqual(len(result["steps"]), 9)
+        self.assertEqual(result["steps"][0], {"step": "identify_and_validate", "status": "pending"})
+        self.assertEqual(len(result["steps"]), 8)
         stored = self.store.get(UUID(upload_id))
         self.assertEqual(stored["state"], "received")
         self.assertEqual(stored["original_filename"], "../../test.txt")
         self.assertEqual(stored["size_bytes"], 4)
         self.assertEqual(stored["declared_mime_type"], "text/plain")
         self.assertIsNone(stored["content_id"])
-        self.assertEqual(
-            self.runner.results(UUID(upload_id)), {"receive_source": result["steps"][0]}
-        )
+        self.assertEqual(self.runner.results(UUID(upload_id)), {})
         self.assertEqual(list(self.data_dir.rglob("*.json")), [])
 
         fresh_app = FastAPI()
@@ -63,9 +64,7 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(restored.json(), result)
 
         for item in result["steps"]:
-            with self.subTest(step=item["step"]), patch.object(
-                self.models, "generate_json", side_effect=self.answers(),
-            ), patch.object(self.models, "embed", side_effect=fake_embed):
+            with self.subTest(step=item["step"]):
                 rerun = self.client.post(
                     f"/api/uploads/{upload_id}/steps/{item['step']}",
                     headers=HEADERS,
@@ -84,11 +83,10 @@ class PipelineUploadTests(ApiTestCase):
                 elif item["step"] == "extract_content":
                     self.assertEqual(rerun.json(), {
                         "step": "extract_content", "status": "succeeded",
-                        "page_count": 1, "sources": {"plain": 1}, "reused": False,
-                        "kind": "document",
+                        "page_count": 1, "sources": {"plain": 1},
                     })
                 elif item["step"] == "extract_facts":
-                    self.assertEqual(rerun.json()["facts"]["partner_name"], "Telekom")
+                    self.assertEqual(rerun.json()["facts"]["filename"], "2024-12-03 Telekom Rechnung 4711.txt")
                 elif item["step"] == "register_document":
                     self.assertEqual(rerun.json()["location"], "root")
                 elif item["step"] == "match_folders":
@@ -98,7 +96,7 @@ class PipelineUploadTests(ApiTestCase):
                 else:
                     self.assertEqual(rerun.json(), item)
                 if item["step"] not in {
-                    "receive_source", "identify_and_validate", "hash_and_store_original",
+                    "identify_and_validate", "hash_and_store_original",
                     "extract_technical_data", "extract_content", "extract_facts",
                     "register_document", "match_folders",
                     "create_embeddings",
@@ -106,13 +104,16 @@ class PipelineUploadTests(ApiTestCase):
                     self.assertEqual(item["status"], "not_implemented")
         restored = self.client.get(f"/api/uploads/{upload_id}").json()
         self.assertEqual(restored["state"], "filed")
-        self.assertEqual(restored["steps"][1]["status"], "succeeded")
+        self.assertEqual(restored["steps"][0]["status"], "succeeded")
+        # The archived original replaces the incoming file.
+        self.assertFalse((self.data_dir / "uploads" / upload_id).exists())
         stored = self.store.get(UUID(upload_id))
         self.assertEqual(stored["state"], "filed")
+        self.assertEqual((stored["format"], stored["mime_type"]), ("text", "text/plain"))
         steps = self.runner.results(UUID(upload_id))
-        self.assertEqual(steps["identify_and_validate"], restored["steps"][1])
-        self.assertEqual(steps["hash_and_store_original"], restored["steps"][2])
-        self.assertEqual(steps["extract_technical_data"], restored["steps"][3])
+        self.assertEqual(steps["identify_and_validate"], restored["steps"][0])
+        self.assertEqual(steps["hash_and_store_original"], restored["steps"][1])
+        self.assertEqual(steps["extract_technical_data"], restored["steps"][2])
         with self.pool.connection() as connection:
             content = connection.execute(
                 """
@@ -126,9 +127,9 @@ class PipelineUploadTests(ApiTestCase):
             ).fetchall()
         assert content is not None
         self.assertEqual((content["format"], content["mime_type"]), ("text", "text/plain"))
-        self.assertEqual(content["archive_path"], restored["steps"][2]["archive_path"])
+        self.assertEqual(content["archive_path"], restored["steps"][1]["archive_path"])
         self.assertEqual(content["technical"]["character_count"], 4)
-        self.assertEqual(content["preview_path"], restored["steps"][3]["preview_path"])
+        self.assertEqual(content["preview_path"], restored["steps"][2]["preview_path"])
         stored_results = {row["step"]: row["result"] or {} for row in runs}
         self.assertEqual(stored_results["hash_and_store_original"], {"reused": False})
         self.assertNotIn("technical_data", stored_results["extract_technical_data"])
@@ -180,7 +181,7 @@ class PipelineUploadTests(ApiTestCase):
             self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def test_content_pages_are_extracted_once_per_content_and_served(self):
+    def test_every_upload_analyzes_its_content_anew(self):
         steps = (
             "identify_and_validate", "hash_and_store_original",
             "extract_technical_data", "extract_content",
@@ -191,29 +192,24 @@ class PipelineUploadTests(ApiTestCase):
         extractor = Mock(return_value=Extracted((Page(1, "Hallo", "plain"),)))
         text = replace(formats.FORMATS["text"], content=extractor)
         with patch.dict(formats.FORMATS, {"text": text}):
-            result = self.run_steps(first, *steps)
-            self.assertFalse(result["reused"])
-            reused = self.run_steps(second, *steps)
-        self.assertEqual(extractor.call_count, 1)
-        self.assertEqual(reused, {
-            "step": "extract_content", "status": "succeeded",
-            "page_count": 1, "sources": {"plain": 1}, "reused": True, "kind": "document",
-        })
+            for upload_id in (first, second):
+                self.assertEqual(self.run_steps(upload_id, *steps), {
+                    "step": "extract_content", "status": "succeeded",
+                    "page_count": 1, "sources": {"plain": 1},
+                })
+        # The bytes are stored once, but each run reads them for its own analysis.
+        self.assertEqual(extractor.call_count, 2)
         expected = [{"page": 1, "text": "Hallo", "description": None, "source": "plain", "model": None}]
         for upload_id in (first, second):
             self.assertEqual(self.pages(upload_id), expected)
-            status = self.client.get(f"/api/uploads/{upload_id}").json()
-            self.assertEqual(status["steps"][4]["sources"], {"plain": 1})
         with self.pool.connection() as connection:
-            row = connection.execute(
-                "SELECT count(*) AS count FROM content_pages"
-            ).fetchone()
+            row = connection.execute("SELECT count(*) AS count FROM analysis_pages").fetchone()
             stored = connection.execute(
                 "SELECT result FROM step_runs WHERE step = 'extract_content' AND upload_id = %s",
                 (UUID(first),),
             ).fetchone()
         assert row is not None and stored is not None
-        self.assertEqual(row["count"], 1)
+        self.assertEqual(row["count"], 2)
         self.assertNotIn("pages", stored["result"])
 
     def test_vision_failure_is_recorded_and_retry_stores_model_text(self):
@@ -229,27 +225,26 @@ class PipelineUploadTests(ApiTestCase):
         self.run_steps(
             upload_id, "identify_and_validate", "hash_and_store_original", "extract_technical_data",
         )
-        url = f"/api/uploads/{upload_id}/steps/extract_content"
-        with patch("paperlark.pipeline.vision.transcribe", side_effect=OSError("connection refused")):
-            with self.assertLogs("paperlark.api.uploads", level="ERROR"):
-                response = self.client.post(url, headers=HEADERS)
+        url = f"/api/uploads/{upload_id}/steps/describe_photo"
+        self.models.answers[PhotoDescription] = OSError("connection refused")
+        with self.assertLogs("paperlark.api.uploads", level="ERROR"):
+            response = self.client.post(url, headers=HEADERS)
         self.assertEqual(response.status_code, 409)
-        failed = self.runner.results(UUID(upload_id))["extract_content"]
-        self.assertEqual(failed["error_code"], "content_extraction_failed")
+        failed = self.runner.results(UUID(upload_id))["describe_photo"]
+        self.assertEqual(failed["error_code"], "photo_description_failed")
         self.assertIn("connection refused", failed["message"])
         self.assertEqual(self.store.get(UUID(upload_id))["state"], "failed")
         self.assertEqual(
             self.client.post(
-                f"/api/uploads/{upload_id}/steps/extract_facts", headers=HEADERS
+                f"/api/uploads/{upload_id}/steps/extract_photo_facts", headers=HEADERS
             ).status_code,
             409,
         )
-        with patch(
-            "paperlark.pipeline.vision.transcribe",
-            return_value=VisionResult(visible_text="", description="Blue area", kind="photo"),
-        ):
-            result = self.client.post(url, headers=HEADERS).json()
-        self.assertEqual(result["sources"], {"vision": 1})
+        self.models.answers[PhotoDescription] = PhotoDescription(
+            description="Blue area", visible_text="",
+        )
+        result = self.client.post(url, headers=HEADERS).json()
+        self.assertEqual(result["status"], "succeeded")
         self.assertNotIn("error_code", result)
         self.assertEqual(self.store.get(UUID(upload_id))["state"], "processing")
         page = self.pages(upload_id)[0]
@@ -285,30 +280,35 @@ class PipelineUploadTests(ApiTestCase):
         )
         return upload_id
 
-    def test_facts_are_stored_with_partner_attributes_keys_and_tags(self):
+    def filed_document(self, content):
+        """An upload processed up to its embeddings."""
+        upload_id = self.prepare_document(content)
+        self.run_steps(upload_id, "extract_facts", "register_document", "match_folders")
+        return upload_id
+
+    def test_facts_are_stored_as_attributes_keys_and_tags(self):
         self.client.put(
             "/api/settings", json={"language": "de", "profile": "Familie Muster"},
             headers=TESTER,
         )
         upload_id = self.prepare_document(b"Rechnung")
         url = f"/api/uploads/{upload_id}/steps/extract_facts"
-        with patch.object(self.models, "generate_json", return_value=facts_answer()) as model:
-            response = self.client.post(url, headers=HEADERS)
+        response = self.client.post(url, headers=HEADERS)
         self.assertEqual(response.status_code, 200, response.text)
-        prompt = model.call_args.args[1]
+        prompt = self.models.calls_for(FactsAnswer)[-1].prompt
         self.assertIn("## About the owner\n\nFamilie Muster", prompt)
         self.assertIn("- document_number (text): The document's own number", prompt)
         self.assertIn("- event (text): Occasion or event", prompt)
+        self.assertIn("- partner (text): The organization or person", prompt)
         self.assertNotIn("- document_type (", prompt)
-        facts = self.client.get(f"/api/uploads/{upload_id}").json()["steps"][5]["facts"]
-        self.assertEqual(facts["partner_name"], "Telekom")
+        facts = self.client.get(f"/api/uploads/{upload_id}").json()["steps"][4]["facts"]
         self.assertEqual(facts["filename"], "2024-12-03 Telekom Rechnung 4711.txt")
         self.assertEqual(
             [(item["key"], item["value"]) for item in facts["attributes"]],
             [
                 ("document_date", "2024-12-03"), ("document_type", "invoice"),
                 ("amount", "12.50"), ("currency", "EUR"), ("document_number", "4711"),
-                ("meter_number", "A-17"),
+                ("meter_number", "A-17"), ("partner", "Telekom"),
             ],
         )
         self.assertEqual(facts["tags"], ["Telefon"])
@@ -324,44 +324,31 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual((key["value_type"], key["builtin"]), ("text", False))
         self.assertEqual(key["labels"], {"de": "Zählernummer", "en": "Meter number"})
         self.assertEqual(run["result"], {
-            "kind": "document", "reused": False, "model": self.app.state.settings.text_model,
-            "prompt_version": PROMPT_VERSION,
+            "model": self.app.state.settings.text_model, "prompt_version": DOCUMENT_PROMPT_VERSION,
         })
         with self.pool.connection() as connection:
             documents = connection.execute("SELECT count(*) AS count FROM documents").fetchone()
         assert documents is not None
         self.assertEqual(documents["count"], 0)
 
+        # The same bytes uploaded again are asked about again.
         second = self.prepare_document(b"Rechnung")
-        with patch.object(self.models, "generate_json") as model:
-            reused = self.run_steps(second, "extract_facts")
-        model.assert_not_called()
-        self.assertTrue(reused["reused"])
-        self.assertEqual(reused["facts"]["partner_name"], "Telekom")
-        self.assertEqual(reused["facts"]["filename"], "2024-12-03 Telekom Rechnung 4711.txt")
-
-        other = self.prepare_document(b"Brief")
-        known = facts_answer(new_partner_name="telekom", attributes=[], new_keys=[])
-        with patch.object(self.models, "generate_json", return_value=known) as model:
-            self.run_steps(other, "extract_facts")
-        self.assertIn(f'| "Telekom"', model.call_args.args[1])
-        with self.pool.connection() as connection:
-            partners = connection.execute("SELECT count(*) AS count FROM partners").fetchone()
-        assert partners is not None
-        self.assertEqual(partners["count"], 1)
+        self.models.reset()
+        again = self.run_steps(second, "extract_facts")
+        self.assertEqual(len(self.models.calls_for(FactsAnswer)), 1)
+        self.assertEqual(again["facts"]["filename"], "2024-12-03 Telekom Rechnung 4711.txt")
 
     def test_invalid_facts_are_retried_once_and_recorded(self):
         upload_id = self.prepare_document(b"Brief")
-        invalid = facts_answer(partner_id=str(uuid4()))
+        self.script(facts=facts_answer(filename="../x"))
         url = f"/api/uploads/{upload_id}/steps/extract_facts"
-        with patch.object(self.models, "generate_json", return_value=invalid) as model:
-            with self.assertLogs("paperlark.api.uploads", level="ERROR"):
-                response = self.client.post(url, headers=HEADERS)
+        with self.assertLogs("paperlark.api.uploads", level="ERROR"):
+            response = self.client.post(url, headers=HEADERS)
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(model.call_count, 2)
+        self.assertEqual(len(self.models.calls_for(FactsAnswer)), 2)
         stored = self.runner.results(UUID(upload_id))["extract_facts"]
         self.assertEqual(stored["error_code"], "facts_extraction_failed")
-        self.assertIn("does not exist", stored["message"])
+        self.assertIn("invalid file name", stored["message"])
         self.assertEqual(
             self.client.post(
                 f"/api/uploads/{upload_id}/steps/register_document", headers=HEADERS
@@ -369,18 +356,18 @@ class PipelineUploadTests(ApiTestCase):
             409,
         )
 
-    def test_embeddings_need_only_content_and_are_reused(self):
-        first = self.prepare_document(b"Rechnung")
-        with patch.object(self.models, "embed", side_effect=fake_embed) as model:
-            result = self.run_steps(first, "create_embeddings")
-        model.assert_called_once()
+    def test_embeddings_are_stored_with_the_analysis(self):
+        first = self.filed_document(b"Rechnung")
+        self.models.reset()
+        result = self.run_steps(first, "create_embeddings")
+        self.assertEqual(len(self.models.calls_for(None)), 1)
         self.assertEqual(result, {
-            "step": "create_embeddings", "status": "succeeded", "reused": False,
+            "step": "create_embeddings", "status": "succeeded",
             "model": self.app.state.settings.embedding_model, "chunk_count": 1,
         })
         with self.pool.connection() as connection:
             chunks = connection.execute(
-                "SELECT chunk, page_from, text, vector_dims(embedding) AS dims FROM content_chunks"
+                "SELECT chunk, page_from, text, vector_dims(embedding) AS dims FROM analysis_chunks"
             ).fetchall()
             run = connection.execute(
                 "SELECT result FROM step_runs WHERE upload_id = %s AND step = 'create_embeddings'",
@@ -393,78 +380,61 @@ class PipelineUploadTests(ApiTestCase):
         assert run is not None
         self.assertNotIn("chunks", run["result"])
 
-        second = self.prepare_document(b"Rechnung")
-        with patch.object(self.models, "embed") as model:
-            reused = self.run_steps(second, "create_embeddings")
-        model.assert_not_called()
-        self.assertEqual((reused["reused"], reused["chunk_count"]), (True, 1))
-
-        wrong = self.prepare_document(b"Notiz")
-        with patch.object(self.models, "embed", return_value=[[1.0, 0.0]]):
-            with self.assertLogs("paperlark.api.uploads", level="ERROR"):
-                response = self.client.post(
-                    f"/api/uploads/{wrong}/steps/create_embeddings", headers=HEADERS,
-                )
+        wrong = self.filed_document(b"Notiz")
+        self.models.embedding = lambda texts: [[1.0, 0.0] for _ in texts]
+        with self.assertLogs("paperlark.api.uploads", level="ERROR"):
+            response = self.client.post(
+                f"/api/uploads/{wrong}/steps/create_embeddings", headers=HEADERS,
+            )
         self.assertEqual(response.status_code, 409)
         stored = self.runner.results(UUID(wrong))["create_embeddings"]
         self.assertEqual(stored["error_code"], "embedding_failed")
         self.assertIn("1024 dimensions", stored["message"])
 
-    def test_results_are_reused_only_for_the_current_model(self):
-        first = self.prepare_document(b"Rechnung")
-        with patch.object(self.models, "generate_json", return_value=facts_answer()):
-            self.run_steps(first, "extract_facts")
-        second = self.prepare_document(b"Rechnung")
-        self.app.state.settings.text_model = "other-model"
-        with patch.object(self.models, "generate_json", return_value=facts_answer()) as model:
-            result = self.run_steps(second, "extract_facts")
-        model.assert_called_once()
-        self.assertEqual((result["reused"], result["model"]), (False, "other-model"))
-
     def test_content_without_text_skips_embeddings(self):
-        upload_id = self.prepare_document(b"<body>")
-        with patch.object(self.models, "embed") as model:
-            result = self.run_steps(upload_id, "create_embeddings")
-        model.assert_not_called()
+        upload_id = self.filed_document(b"<body>")
+        self.models.reset()
+        result = self.run_steps(upload_id, "create_embeddings")
+        self.assertEqual(self.models.calls_for(None), [])
         self.assertEqual((result["status"], result["chunk_count"]), ("skipped", 0))
         self.assertEqual(result["message"], "No text to embed.")
 
     def test_update_replaces_content_only_at_the_expected_revision(self):
         first = self.prepare_document(b"Rechnung")
-        with patch.object(self.models, "generate_json", return_value=facts_answer()):
-            self.run_steps(first, "extract_facts")
-        self.run_steps(first, "register_document")
+        self.run_steps(first, "extract_facts", "register_document")
         document_id = str(self.store.get(UUID(first))["document_id"])
 
-        def update(content, revision):
-            upload_id = self.client.post(
+        def post(content, revision):
+            return self.client.post(
                 "/api/uploads",
                 params={"filename": "neu.txt", "document_id": document_id,
                         "expected_revision": revision},
                 content=content, headers=HEADERS,
-            ).json()["upload_id"]
+            )
+
+        def update(content, revision):
+            upload_id = post(content, revision).json()["upload_id"]
             self.run_steps(
                 upload_id, "identify_and_validate", "hash_and_store_original",
-                "extract_technical_data", "extract_content",
+                "extract_technical_data", "extract_content", "extract_facts",
             )
-            with patch.object(self.models, "generate_json", return_value=facts_answer()):
-                self.run_steps(upload_id, "extract_facts")
             return upload_id
 
+        # Both are accepted at revision 1; the first one registered wins.
         current = update(b"Neu 1", 1)
+        racing = update(b"Neu 2", 1)
         registered = self.run_steps(current, "register_document")
         self.assertEqual(
             (registered["document_id"], registered["filename"], registered["kept"]),
             (document_id, "test.txt", True),
         )
         self.assertEqual(self.run_steps(current, "register_document")["document_id"], document_id)
-        stale = update(b"Neu 2", 1)
         with self.assertLogs("paperlark.api.uploads", level="ERROR"):
             response = self.client.post(
-                f"/api/uploads/{stale}/steps/register_document", headers=HEADERS,
+                f"/api/uploads/{racing}/steps/register_document", headers=HEADERS,
             )
         self.assertEqual(response.status_code, 409)
-        failed = self.runner.results(UUID(stale))["register_document"]
+        failed = self.runner.results(UUID(racing))["register_document"]
         self.assertEqual(failed["error_code"], "revision_conflict")
         with self.pool.connection() as connection:
             documents = connection.execute(
@@ -473,11 +443,19 @@ class PipelineUploadTests(ApiTestCase):
                 (UUID(current),),
             ).fetchall()
         self.assertEqual([(row["revision"], row["current"]) for row in documents], [(2, True)])
+        # Known to be outdated when it arrives: refused before any work or receipt.
+        existing = set((self.data_dir / "uploads").iterdir())
+        with self.pool.connection() as connection:
+            jobs = connection.execute("SELECT count(*) AS n FROM jobs").fetchone()
+        stale = post(b"Neu 3", 1)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(set((self.data_dir / "uploads").iterdir()), existing)
+        with self.pool.connection() as connection:
+            self.assertEqual(connection.execute("SELECT count(*) AS n FROM jobs").fetchone(), jobs)
         self.assertEqual(self.client.post(
             "/api/uploads", params={"filename": "x.txt", "document_id": document_id},
             content=b"x", headers=HEADERS,
         ).status_code, 422)
-        existing = set((self.data_dir / "uploads").iterdir())
         unknown = self.client.post(
             "/api/uploads",
             params={"filename": "x.txt", "document_id": str(uuid4()), "expected_revision": 1},
@@ -500,40 +478,46 @@ class PipelineUploadTests(ApiTestCase):
         )
         self.assertEqual(result["status"], "succeeded")
 
-    def test_photo_facts_name_the_photo_by_date_and_description(self):
+    def test_photos_run_their_own_pipeline_and_take_images_only(self):
         buffer = io.BytesIO()
         with Image.new("RGB", (20, 10), "green") as image:
             image.save(buffer, format="PNG")
         self.app.state.settings.pipeline_upload_max_bytes = 1024 * 1024
-        upload_id = self.client.post(
+        response = self.client.post(
             "/api/uploads", params={"filename": "Urlaub.png", "library": "photos"},
             content=buffer.getvalue(), headers=HEADERS,
-        ).json()["upload_id"]
-        vision = VisionResult(visible_text="", description="Green meadow", kind="photo")
-        with patch("paperlark.pipeline.vision.transcribe", return_value=vision):
-            content = self.run_steps(
-                upload_id, "identify_and_validate", "hash_and_store_original",
-                "extract_technical_data", "extract_content",
-            )
-        self.assertEqual(content["kind"], "photo")
-        answer = facts_answer(
-            new_partner_name=None, document_type="other",
-            attributes=[{"key": "location", "value": "Allgäu"}], new_keys=[], tags=["Wandern"],
-            filename="Wiese Allgäu",
+        ).json()
+        self.assertEqual([step["step"] for step in response["steps"]], [
+            "identify_and_validate", "hash_and_store_original", "extract_technical_data",
+            "describe_photo", "extract_photo_facts", "register_photo", "create_embeddings",
+        ])
+        upload_id = response["upload_id"]
+        self.script(photo_facts=photo_facts_answer(
+            attributes=[{"key": "location", "value": "Allgäu"}], tags=["Wandern"],
+        ))
+        self.run_steps(
+            upload_id, "identify_and_validate", "hash_and_store_original",
+            "extract_technical_data", "describe_photo",
         )
-        with patch.object(self.models, "generate_json", return_value=answer) as model:
-            result = self.run_steps(upload_id, "extract_facts")
-        self.assertIn("Kind: photo", model.call_args.args[1])
-        self.assertIn("Green meadow", model.call_args.args[1])
+        result = self.run_steps(upload_id, "extract_photo_facts")
+        prompt = self.models.calls_for(PhotoFactsAnswer)[-1].prompt
+        self.assertIn("Green meadow", prompt)
+        self.assertNotIn("Urlaub.png", prompt)
+        self.assertEqual(self.models.calls_for(FactsAnswer), [])
+        self.assertEqual(result["prompt_version"], PHOTO_PROMPT_VERSION)
         facts = result["facts"]
-        self.assertEqual(result["kind"], "photo")
-        values = {item["key"]: item["value"] for item in facts["attributes"]}
-        day = self.store.get(UUID(upload_id))["created_at"].date().isoformat()
         self.assertEqual(
-            (values["document_type"], facts["filename"]), ("photo", f"{day} Wiese Allgäu.png"),
+            (facts["filename"], [(item["key"], item["value"]) for item in facts["attributes"]]),
+            (None, [("location", "Allgäu")]),
         )
-        self.assertIsNone(facts["partner_name"])
         self.assertEqual(facts["tags"], ["Wandern"])
+        # Anything but an image is refused by the media library.
+        text = self.client.post(
+            "/api/uploads", params={"filename": "Brief.txt", "library": "photos"},
+            content=b"Brief", headers=HEADERS,
+        ).json()["upload_id"]
+        rejected = self.run_steps(text, "identify_and_validate")
+        self.assertEqual((rejected["status"], rejected["error_code"]), ("failed", "not_an_image"))
 
     def test_hash_storage_and_later_stages_require_their_predecessors(self):
         upload_id = self.upload().json()["upload_id"]
@@ -604,7 +588,7 @@ class PipelineUploadTests(ApiTestCase):
             self.runner.results(UUID(upload_id))["extract_technical_data"], result
         )
         with TestClient(self.app) as fresh_client:
-            self.assertEqual(fresh_client.get(prefix).json()["steps"][3], result)
+            self.assertEqual(fresh_client.get(prefix).json()["steps"][2], result)
             preview = fresh_client.get(f"{prefix}/preview")
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(preview.content, b"# test")
@@ -636,7 +620,8 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(response.json()["status"], "succeeded")
         self.assertNotIn("error_code", response.json())
         self.assertEqual(
-            (self.data_dir / "uploads" / upload_id / "source").read_bytes(), b"test"
+            [path.read_bytes() for path in (self.data_dir / "archive").glob("*/*.original.*")],
+            [b"test"],
         )
 
     def test_technical_database_failure_reuses_preview_on_retry(self):
@@ -674,7 +659,7 @@ class PipelineUploadTests(ApiTestCase):
         status = self.client.get(f"/api/uploads/{upload_id}")
         self.assertEqual(status.status_code, 200)
         self.assertEqual(status.json()["state"], "failed")
-        self.assertEqual(status.json()["steps"][1], result.json())
+        self.assertEqual(status.json()["steps"][0], result.json())
         stored = self.store.get(UUID(upload_id))
         self.assertEqual(stored["state"], "failed")
         self.assertIsNone(stored["content_id"])
@@ -689,7 +674,7 @@ class PipelineUploadTests(ApiTestCase):
             409,
         )
 
-    def test_zip_document_uses_original_upload_extension(self):
+    def test_office_documents_are_rejected_and_kept_unchanged(self):
         response = self.client.post(
             "/api/uploads?filename=document.DOCX&library=documents",
             content=b"PK\x03\x04",
@@ -701,9 +686,13 @@ class PipelineUploadTests(ApiTestCase):
             f"/api/uploads/{upload_id}/steps/identify_and_validate", headers=HEADERS
         )
         self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.json()["status"], "succeeded")
-        self.assertEqual(result.json()["format"], "docx")
-        self.assertIn("extension only", result.json()["message"])
+        self.assertEqual(
+            (result.json()["status"], result.json()["error_code"], result.json()["format"]),
+            ("failed", "unsupported_format", "docx"),
+        )
+        self.assertEqual(
+            (self.data_dir / "failed" / "uploads" / upload_id / "source").read_bytes(), b"PK\x03\x04",
+        )
 
     def test_failed_transfer_preserves_original_and_can_be_retried(self):
         upload_id = self.upload(b"7z\xbc\xaf\x27\x1c").json()["upload_id"]
@@ -748,7 +737,7 @@ class PipelineUploadTests(ApiTestCase):
         )
         self.assertEqual(
             self.client.post(
-                f"/api/uploads/{uuid4()}/steps/receive_source", headers=HEADERS
+                f"/api/uploads/{uuid4()}/steps/identify_and_validate", headers=HEADERS
             ).status_code,
             404,
         )
@@ -770,8 +759,8 @@ class PipelineUploadTests(ApiTestCase):
         with self.assertRaises(ConnectionError):
             asyncio.run(
                 store_upload(
-                    Incoming(self.data_dir), self.store, "test.txt", None, chunks(), 8,
-                    library="documents",
+                    Incoming(self.data_dir), self.store,
+                    UploadRequest("test.txt", UploadTarget(library="documents")), chunks(), 8,
                 )
             )
         self.assertEqual(list((self.data_dir / "uploads").iterdir()), [])
@@ -807,29 +796,35 @@ class PipelineUploadTests(ApiTestCase):
         )
         self.assertEqual(
             self.client.post(
-                f"/api/uploads/{uuid4()}/steps/receive_source", headers=HEADERS
+                f"/api/uploads/{uuid4()}/steps/identify_and_validate", headers=HEADERS
             ).status_code,
             404,
         )
 
-    def test_changed_or_missing_source_does_not_report_success(self):
+    def test_changed_or_missing_source_fails_the_step_but_not_the_status(self):
         upload_id = self.upload().json()["upload_id"]
+        url = f"/api/uploads/{upload_id}/steps/identify_and_validate"
         source = self.data_dir / "uploads" / upload_id / "source"
         source.write_bytes(b"changed")
         with self.assertLogs("paperlark.api.uploads", level="ERROR"):
-            status = self.client.get(f"/api/uploads/{upload_id}")
-            rerun = self.client.post(
-                f"/api/uploads/{upload_id}/steps/receive_source", headers=HEADERS
-            )
-        self.assertEqual(status.status_code, 409)
-        self.assertEqual(rerun.status_code, 409)
+            changed = self.client.post(url, headers=HEADERS)
+        self.assertEqual(changed.status_code, 409)
+        self.assertEqual(
+            self.runner.results(UUID(upload_id))["identify_and_validate"]["error_code"],
+            "validation_failed",
+        )
         source.unlink()
         with self.assertLogs("paperlark.api.uploads", level="ERROR"):
-            missing = self.client.get(f"/api/uploads/{upload_id}")
+            missing = self.client.post(url, headers=HEADERS)
         self.assertEqual(missing.status_code, 409)
+        # The status reads the database only.
+        status = self.client.get(f"/api/uploads/{upload_id}")
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.json()["state"], "failed")
 
     def test_corrupt_step_result_is_not_misreported_as_missing(self):
         upload_id = self.upload().json()["upload_id"]
+        self.run_steps(upload_id, "identify_and_validate")
         with self.pool.connection() as connection:
             connection.execute(
                 "UPDATE step_runs SET result = %s WHERE upload_id = %s",
@@ -848,18 +843,14 @@ class PipelineUploadTests(ApiTestCase):
         )
         self.assertTrue((self.data_dir / "uploads" / upload_id / "source").is_file())
 
-    def test_database_failure_returns_error_and_preserves_completed_bytes(self):
+    def test_database_failure_returns_error_and_removes_the_unregistered_bytes(self):
+        # The client gets an error and sends the file again; nothing refers to these bytes.
         with patch.object(PipelineStore, "create_upload", side_effect=OperationalError("test")):
             with self.assertLogs("paperlark", level="ERROR"):
                 response = self.upload()
         self.assertEqual(response.status_code, 503)
-        sources = list((self.data_dir / "uploads").glob("*/source"))
-        self.assertEqual(len(sources), 1)
-        self.assertEqual(sources[0].read_bytes(), b"test")
+        self.assertEqual(list((self.data_dir / "uploads").glob("*/source")), [])
         self.assertEqual(list(self.data_dir.rglob("*.json")), [])
-        self.assertEqual(
-            self.client.get(f"/api/uploads/{sources[0].parent.name}").status_code, 404
-        )
 
     def test_validation_database_failure_does_not_move_source(self):
         upload_id = self.upload(b"7z\xbc\xaf\x27\x1c").json()["upload_id"]
@@ -883,7 +874,6 @@ class PipelineUploadTests(ApiTestCase):
             {"library": "documents", "folder": "a//b"},
             {"library": "elsewhere", "folder": "a"},
             {"library": "documents", "document_id": str(uuid4()), "expected_revision": 1},
-            {"library": "photos", "folder": "a"},
             {"library": "documents", "folder": "a", "inbox": "true"},
         ]:
             with self.subTest(params=params):
@@ -900,9 +890,7 @@ class PipelineUploadTests(ApiTestCase):
         job = queue.claim()
         assert job is not None
         self.assertEqual((job.id, job.kind), (UUID(upload_id), PROCESS_UPLOAD))
-        with patch.object(self.models, "generate_json", side_effect=self.answers()), \
-                patch.object(self.models, "embed", side_effect=fake_embed):
-            process_job(queue, job, JobHandlers(self.runner))
+        process_job(queue, job, JobHandlers(self.runner))
         with self.pool.connection() as connection:
             row = connection.execute("SELECT status, result FROM jobs WHERE id = %s", (job.id,)).fetchone()
         assert row is not None
@@ -916,9 +904,9 @@ class PipelineUploadTests(ApiTestCase):
         upload_id = self.upload_to(b"Rechnung")
         job = queue.claim()
         assert job is not None
-        with patch.object(self.models, "generate_json", side_effect=OSError("model down")):
-            with self.assertLogs("paperlark.worker", level="ERROR"):
-                process_job(queue, job, JobHandlers(self.runner))
+        self.models.answers[FactsAnswer] = OSError("model down")
+        with self.assertLogs("paperlark.worker", level="ERROR"):
+            process_job(queue, job, JobHandlers(self.runner))
         with self.pool.connection() as connection:
             row = connection.execute("SELECT status FROM jobs WHERE id = %s", (job.id,)).fetchone()
             connection.execute(
@@ -928,15 +916,63 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(row["status"], "queued")
         job = queue.claim()
         assert job is not None
-        invalid = facts_answer(partner_id=str(uuid4()))
-        with patch.object(self.models, "generate_json", return_value=invalid):
-            with self.assertLogs("paperlark.worker", level="ERROR"):
-                process_job(queue, job, JobHandlers(self.runner))
+        self.script(facts=facts_answer(filename="../x"))
+        with self.assertLogs("paperlark.worker", level="ERROR"):
+            process_job(queue, job, JobHandlers(self.runner))
         with self.pool.connection() as connection:
             row = connection.execute("SELECT status, attempts FROM jobs WHERE id = %s", (job.id,)).fetchone()
         assert row is not None
         self.assertEqual((row["status"], row["attempts"]), ("failed", 2))
         self.assertEqual(self.store.get(UUID(upload_id))["state"], "failed")
+
+
+    def test_last_failed_attempt_quarantines_the_incoming_file(self):
+        queue = JobQueue(self.pool, lease_seconds=60, default_max_attempts=1)
+        upload_id = self.client.post(
+            "/api/uploads", params={"filename": "t.txt", "library": "documents"},
+            content=b"test", headers=HEADERS,
+        ).json()["upload_id"]
+        with self.pool.connection() as connection:
+            connection.execute("UPDATE jobs SET max_attempts = 1 WHERE id = %s", (UUID(upload_id),))
+        job = queue.claim()
+        assert job is not None
+        with patch("paperlark.pipeline.archive.store_original", side_effect=OSError("disk full")):
+            with self.assertLogs("paperlark.worker", level="ERROR"):
+                process_job(queue, job, JobHandlers(self.runner))
+        with self.pool.connection() as connection:
+            row = connection.execute("SELECT status FROM jobs WHERE id = %s", (job.id,)).fetchone()
+        self.assertEqual(row, {"status": "failed"})
+        self.assertFalse((self.data_dir / "uploads" / upload_id).exists())
+        self.assertEqual(
+            (self.data_dir / "failed" / "uploads" / upload_id / "source").read_bytes(), b"test",
+        )
+
+    def test_sweep_handles_incoming_files_no_job_will_handle(self):
+        archived = self.upload_to(b"Rechnung")
+        self.run_steps(archived, "identify_and_validate", "hash_and_store_original")
+        # A crash between the commit and removing the incoming file leaves it behind.
+        leftover = self.data_dir / "uploads" / archived
+        leftover.mkdir()
+        (leftover / "source").write_bytes(b"Rechnung")
+        failed = self.upload_to(b"Brief")
+        waiting = self.upload_to(b"Notiz")
+        with self.pool.connection() as connection:
+            connection.execute("UPDATE jobs SET status = 'failed' WHERE id = %s", (UUID(failed),))
+        orphan = self.data_dir / "uploads" / str(uuid4())
+        orphan.mkdir()
+        (orphan / "source.part").write_bytes(b"half")
+        # A directory with unexpected files is skipped without blocking the others.
+        blocked = self.data_dir / "uploads" / str(uuid4())
+        blocked.mkdir()
+        (blocked / ".DS_Store").write_bytes(b"")
+        self.assertEqual(sweep_incoming(self.runner, older_than_seconds=3600), 0)
+        with self.assertLogs("paperlark.jobs.upkeep", level="ERROR"):
+            self.assertEqual(sweep_incoming(self.runner, older_than_seconds=-1), 3)
+        blocked.joinpath(".DS_Store").unlink()
+        blocked.rmdir()
+        remaining = {path.name for path in (self.data_dir / "uploads").iterdir()}
+        self.assertEqual(remaining - {".locks"}, {waiting})
+        self.assertTrue((self.data_dir / "failed" / "uploads" / failed / "source").is_file())
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ export type Library = keyof typeof LIBRARIES;
 
 export type Folder = {
   id: string;
+  library: Library;
   parent_id: string | null;
   name: string;
   path: string;
@@ -63,16 +64,14 @@ export type DocumentDetail = {
   revision: number;
   inbox: boolean;
   taken_on: string | null;
-  /** Media library folder of a photo, e.g. "2024/2024-06". */
-  path: string | null;
-  library_confirmed: boolean;
+  /** False while the pipeline of the library it was moved to analyzes it. */
+  analyzed: boolean;
   deleted_at: string | null;
   content: {
     sha256: string;
     size_bytes: number;
     format: string;
     mime_type: string;
-    kind: string | null;
     preview_path: string | null;
     partner_name: string | null;
   };

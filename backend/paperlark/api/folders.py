@@ -1,6 +1,6 @@
-"""The user's folders: list, create, rename, describe, move, delete."""
+"""The user's folders, one tree per library: list, create, rename, describe, move, delete."""
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,6 +19,8 @@ CONFIRM_ABOVE = 10
 class FolderCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=255)
+    # Only for top-level folders (default documents); a subfolder belongs to its parent's library.
+    library: Literal["documents", "photos"] | None = None
     parent_id: UUID | None = None
     description: str | None = Field(default=None, max_length=1000)
 
@@ -36,7 +38,7 @@ def present(
 ) -> dict[str, Any]:
     profile = profile or knowledge.Profile()
     return {
-        "id": folder.id, "parent_id": folder.parent_id, "name": folder.name,
+        "id": folder.id, "library": folder.library, "parent_id": folder.parent_id, "name": folder.name,
         "path": folder.path, "description": folder.description,
         "document_count": counts.get(folder.id, 0),
         # Learned from what the user filed by hand; shown to the matching model.
@@ -49,7 +51,9 @@ def present(
 
 
 @router.get("")
-def list_folders(request: Request) -> list[dict[str, Any]]:
+def list_folders(
+    request: Request, library: Literal["documents", "photos"] | None = None,
+) -> list[dict[str, Any]]:
     with library_errors("list folders"), connection(request) as database:
         counts = {
             row["folder_id"]: row["count"] for row in database.execute(
@@ -64,14 +68,14 @@ def list_folders(request: Request) -> list[dict[str, Any]]:
         profiles = knowledge.profiles(database)
         return [
             present(folder, counts, profiles.get(folder.id))
-            for folder in folders.all_folders(database)
+            for folder in folders.all_folders(database, library)
         ]
 
 
 @router.post("", status_code=201)
 def create_folder(request: Request, body: FolderCreate, _header: RequestHeader) -> dict[str, Any]:
     with library_errors("create a folder"), transaction(request) as database:
-        folder = folders.create(database, body.name, body.parent_id, body.description)
+        folder = folders.create(database, body.name, body.parent_id, body.description, body.library)
         return present(folder, {})
 
 

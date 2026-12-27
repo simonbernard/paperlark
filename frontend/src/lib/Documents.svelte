@@ -25,7 +25,7 @@
   }
 
   async function loadFolders() {
-    folders = await request<Folder[]>("/api/folders");
+    folders = await request<Folder[]>("/api/folders?library=documents");
   }
 
   async function loadItems() {
@@ -184,7 +184,7 @@
         <button onclick={deleteFolder}>Delete</button>
       </header>
     {:else}
-      <h3>{view.kind === "inbox" ? "Inbox (being named and filed)" : view.kind === "trash" ? "Trash" : "Unfiled: documents without a folder and document images in the media library"}</h3>
+      <h3>{view.kind === "inbox" ? "Inbox (being named and filed)" : view.kind === "trash" ? "Trash" : "Unfiled: documents without a folder"}</h3>
     {/if}
     {#if newFolders.length}
       <div class="new-folders">
@@ -207,7 +207,6 @@
           {#if item.membership === "automatic"}
             <span class="badge" title={item.reason ?? ""}>automatic</span>
           {/if}
-          {#if item.library === "photos"}<span class="badge">media library</span>{/if}
           <small>{bytes(item.size_bytes)}</small>
           {#if item.suggestions?.length}
             <div class="suggestions">
@@ -223,9 +222,6 @@
               {/each}
             </div>
           {/if}
-          {#if item.library === "photos"}
-            <button class="keep" onclick={() => act(() => send(`/api/documents/${item.id}/keep`, "POST"))}>Keep as photo</button>
-          {/if}
         </li>
       {/each}
     </ul>
@@ -240,6 +236,7 @@
       <p>
         {selected.content.format} · {bytes(selected.content.size_bytes)} · revision {selected.revision}
         {#if selected.content.partner_name}<br />Partner: {selected.content.partner_name}{/if}
+        {#if !selected.analyzed}<br /><em>Being analyzed…</em>{/if}
         {#if selected.deleted_at}<br /><strong>In trash</strong>{/if}
       </p>
       <h4>Folders</h4>
@@ -293,7 +290,7 @@
   .suggestions { margin: .3rem 0 0 .3rem; display: flex; flex-wrap: wrap; gap: .3rem; }
   .suggestion { background: #f3f6e9; border: 1px solid #d5dfb8; border-radius: .3rem; padding: 0 .3rem; font-size: .85rem; }
   .suggestion.new { background: #fdf6e3; border-color: #ecd9a4; }
-  .suggestion button, .keep { font-size: .8rem; padding: 0 .3rem; }
+  .suggestion button { font-size: .8rem; padding: 0 .3rem; }
   .new-folders { background: #fdf6e3; border: 1px solid #ecd9a4; border-radius: .4rem; padding: .5rem .75rem; margin-bottom: .75rem; }
   .new-folder ul { margin: .2rem 0 .5rem; }
   .profile { color: #69737d; font-size: .85rem; width: 100%; }

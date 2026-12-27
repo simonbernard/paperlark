@@ -2,6 +2,7 @@ import io
 import tempfile
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,7 +61,7 @@ class FormatValidationTests(unittest.TestCase):
                 self.assertEqual(result.error_code, code)
         self.assertEqual(list(self.source.parent.iterdir()), [self.source])
 
-    def test_zip_documents_are_identified_by_extension_without_container_inspection(self):
+    def test_office_documents_are_rejected_until_their_content_can_be_read(self):
         data = self.container({"arbitrary.txt": "not inspected"})
         for extension, format in [
             ("DOCX", "docx"), ("xlsx", "xlsx"), ("pptx", "pptx"),
@@ -69,10 +70,15 @@ class FormatValidationTests(unittest.TestCase):
             with self.subTest(format=format):
                 with patch("zipfile.ZipFile", side_effect=AssertionError("Must not open ZIP")):
                     result = self.validate(data, f"document.{extension}")
-                self.assertEqual("succeeded" if result.accepted else "failed", "succeeded")
-                self.assertEqual(result.format, format)
-                self.assertIn("extension only", result.message)
-                self.assertIn("not inspected or validated", result.message)
+                self.assertFalse(result.accepted)
+                self.assertEqual((result.error_code, result.format), ("unsupported_format", format))
+
+    def test_a_format_later_steps_cannot_read_is_rejected(self):
+        unreadable = replace(formats.FORMATS["text"], content=None)
+        with patch.dict(formats.FORMATS, {"text": unreadable}):
+            result = self.validate("Hallo".encode())
+        self.assertFalse(result.accepted)
+        self.assertEqual((result.error_code, result.format), ("unsupported_format", "text"))
 
     def test_zip_files_are_rejected_without_parsing_even_when_damaged_or_renamed(self):
         for filename in ["archive.zip", "renamed.pdf", "unknown", "document.doc"]:

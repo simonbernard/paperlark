@@ -1,12 +1,10 @@
 """Matching documents with the user's folders: one model call sees every folder.
 
-The document pipeline (step 8) and the library job both use `load_input`,
+The document pipeline (step 7) and the library job both use `load_input`,
 `ask`, and `apply`, so every match follows the same rules:
 
 - Folders that clearly fit become automatic memberships, the deepest per
-  branch; folders that might fit become suggestions. Only the documents
-  library is filed automatically; an image in the media library only gets
-  suggestions.
+  branch; folders that might fit become suggestions. Photos are never matched.
 - If nothing clearly fits, the model may propose a new folder.
 - The user's manual and rejected memberships are never changed.
 - An answer is stored only if the document's content and the folder knowledge
@@ -16,8 +14,6 @@ The document pipeline (step 8) and the library job both use `load_input`,
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from string import Template
@@ -25,24 +21,20 @@ from typing import Any, Literal
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ConfigDict, Field
 
 from paperlark.core.config import Settings
 from paperlark.core.languages import LANGUAGE_NAMES
+from paperlark.core.models import ModelClient
 from paperlark.library import changes, documents, knowledge, suggestions
+from paperlark.library.documents import Library
 from paperlark.library.folders import all_folders, related, valid_path, valid_segment
 from paperlark.library.knowledge import Knowledge
-from paperlark.pipeline.models import ModelClient
-from paperlark.pipeline.types import Library, StaleRun
 
 Row = dict[str, Any]
-Fence = Callable[[Connection[Row]], bool]
 PROMPT = Template((Path(__file__).parent / "prompts" / "folders.md").read_text(encoding="utf-8"))
-MATCHER_VERSION = 3
 MAX_TEXT_CHARACTERS = 4000
 MAX_SUGGESTIONS = 5
-logger = logging.getLogger(__name__)
 
 
 class FolderChoice(BaseModel):
@@ -70,7 +62,7 @@ class MatchAnswer(BaseModel):
 @dataclass(frozen=True)
 class MatchInput:
     document_id: UUID
-    content_id: UUID
+    analysis_id: UUID
     library: Library
     knowledge: Knowledge
     language: str
@@ -90,27 +82,18 @@ class Choice:
     new_folder: tuple[str, str] | None = None
 
 
-def summarize(connection: Connection[Row], document_id: UUID) -> str:
-    document = connection.execute(
-        """
-        SELECT d.filename, c.id AS content_id, c.kind, p.name AS partner
-        FROM documents AS d JOIN contents AS c ON c.id = d.content_id
-        LEFT JOIN partners AS p ON p.id = c.partner_id
-        WHERE d.id = %s
-        """,
-        (document_id,),
-    ).fetchone()
-    assert document is not None
+def summarize(connection: Connection[Row], document: documents.Document) -> str:
+    """The document's name and its current analysis: attributes, tags, and text."""
     attributes = connection.execute(
-        "SELECT key, value FROM content_attributes WHERE content_id = %s ORDER BY key",
-        (document["content_id"],),
+        "SELECT key, value FROM analysis_attributes WHERE analysis_id = %s ORDER BY key",
+        (document.analysis_id,),
     ).fetchall()
     tags = connection.execute(
-        "SELECT tag FROM content_tags WHERE content_id = %s ORDER BY tag", (document["content_id"],),
+        "SELECT tag FROM analysis_tags WHERE analysis_id = %s ORDER BY tag", (document.analysis_id,),
     ).fetchall()
     pages = connection.execute(
-        "SELECT text, description FROM content_pages WHERE content_id = %s ORDER BY page",
-        (document["content_id"],),
+        "SELECT text, description FROM analysis_pages WHERE analysis_id = %s ORDER BY page",
+        (document.analysis_id,),
     ).fetchall()
     text = "\n\n".join(
         "\n".join(part for part in (page["text"].strip(), page["description"] or "") if part)
@@ -119,9 +102,7 @@ def summarize(connection: Connection[Row], document_id: UUID) -> str:
     if len(text) > MAX_TEXT_CHARACTERS:
         text = text[:MAX_TEXT_CHARACTERS] + "\n[... text truncated]"
     lines = [
-        f"File name: {document['filename']}",
-        f"Kind: {document['kind'] or 'document'}",
-        f"Partner: {document['partner'] or '(none)'}",
+        f"File name: {document.filename}",
         *(f"{row['key']}: {row['value']}" for row in attributes),
         "Tags: " + (", ".join(row["tag"] for row in tags) or "(none)"),
         "",
@@ -130,8 +111,13 @@ def summarize(connection: Connection[Row], document_id: UUID) -> str:
     return "\n".join(lines)
 
 
-def load_input(connection: Connection[Row], document_id: UUID) -> MatchInput:
+def load_input(
+    connection: Connection[Row], document_id: UUID, folder_knowledge: Knowledge | None = None,
+) -> MatchInput:
+    """What a match of the document needs; pass `folder_knowledge` to match many with one load."""
     document = documents.get(connection, document_id)
+    if document.analysis_id is None:
+        raise ValueError("A document is matched once its analysis is done")
     settings = connection.execute("SELECT language FROM settings").fetchone()
     own = connection.execute(
         "SELECT folder_id, kind FROM memberships WHERE document_id = %s AND NOT trashed",
@@ -139,13 +125,13 @@ def load_input(connection: Connection[Row], document_id: UUID) -> MatchInput:
     ).fetchall()
     return MatchInput(
         document_id=document_id,
-        content_id=document.content_id,
+        analysis_id=document.analysis_id,
         library=document.library,
-        knowledge=knowledge.load(connection),
+        knowledge=folder_knowledge or knowledge.load(connection),
         language=settings["language"] if settings else "de",
         manual=frozenset(row["folder_id"] for row in own if row["kind"] == "manual"),
         rejected=frozenset(row["folder_id"] for row in own if row["kind"] == "rejected"),
-        summary=summarize(connection, document_id),
+        summary=summarize(connection, document),
         proposed=tuple(suggestions.proposed_paths(connection, exclude=document_id)),
         dismissed=frozenset(suggestions.dismissed_paths(connection)),
     )
@@ -193,10 +179,6 @@ def choose(input: MatchInput, answer: MatchAnswer) -> Choice:
         if isinstance(new_folder, UUID):
             possible.setdefault(new_folder, " ".join(answer.new_folder.reason.split()))
             new_folder = None
-    if input.library == "photos":
-        # The media library is never filed automatically; clear matches are suggestions.
-        possible = {**clear, **possible}
-        clear = {}
     # The user's folders are left out before choosing the deepest, so a rejected
     # subfolder does not hide its clearly fitting parent.
     allowed = {
@@ -246,10 +228,10 @@ def apply(connection: Connection[Row], input: MatchInput, choice: Choice | None)
     document = documents.get(connection, input.document_id)
     current = knowledge.load(connection)
     if (
-        document.content_id != input.content_id or document.library != input.library
+        document.analysis_id != input.analysis_id or document.library != input.library
         or current.fingerprint != input.knowledge.fingerprint
     ):
-        return {**result(connection, document.id), "outdated": True}
+        return result(connection, document.id, outdated=True)
     added = removed = 0
     if choice is not None:
         automatic = {
@@ -275,10 +257,14 @@ def apply(connection: Connection[Row], input: MatchInput, choice: Choice | None)
     documents.stamp_match(
         connection, document.id, input.knowledge.definitions, input.knowledge.fingerprint,
     )
-    return {**result(connection, document.id), "added": added, "removed": removed}
+    return result(connection, document.id, added=added, removed=removed)
 
 
-def result(connection: Connection[Row], document_id: UUID) -> dict[str, Any]:
+def result(
+    connection: Connection[Row], document_id: UUID, *,
+    added: int = 0, removed: int = 0, outdated: bool = False,
+) -> dict[str, Any]:
+    """Where the document is and what is suggested, after a match that changed this much."""
     paths = {folder.id: folder.path for folder in all_folders(connection)}
     folder_ids = documents.active_folder_ids(connection, document_id)
     visible = suggestions.visible(connection, [document_id]).get(document_id, [])
@@ -286,28 +272,7 @@ def result(connection: Connection[Row], document_id: UUID) -> dict[str, Any]:
         "folders": sorted(paths[folder_id] for folder_id in folder_ids if folder_id in paths),
         "suggested": [item["path"] for item in visible if not item["new"]],
         "new_folder": next((item["path"] for item in visible if item["new"]), None),
-        "added": 0,
-        "removed": 0,
-        "outdated": False,
-        "matcher_version": MATCHER_VERSION,
+        "added": added,
+        "removed": removed,
+        "outdated": outdated,
     }
-
-
-def match_document(
-    pool: ConnectionPool, models: ModelClient, settings: Settings, document_id: UUID,
-    fence: Fence | None = None,
-) -> dict[str, Any]:
-    """Match one document outside the document pipeline; an unusable answer is stored as such."""
-    with pool.connection(timeout=5) as connection:
-        input = load_input(connection, document_id)
-    try:
-        choice: Choice | None = ask(models, settings, input)
-    except ValueError:
-        logger.warning("Could not match document %s with folders", document_id)
-        choice = None
-    with pool.connection(timeout=5) as connection, connection.transaction():
-        # Lock order: library lock, then the job's fence.
-        changes.lock(connection)
-        if fence is not None and not fence(connection):
-            raise StaleRun("The claim on this work was lost; the result is discarded")
-        return apply(connection, input, choice)

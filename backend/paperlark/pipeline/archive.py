@@ -11,7 +11,8 @@ from pathlib import Path
 from uuid import UUID
 
 from paperlark.core.storage import StoredOriginal, store_original, write_once
-from paperlark.pipeline.store import PipelineStore, require_content
+from paperlark.pipeline.incoming import Incoming
+from paperlark.pipeline.store import PipelineStore, content_ref, require_content
 from paperlark.pipeline.types import ContentRef, Upload
 
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -69,6 +70,18 @@ def read_original(data_dir: Path, content: ContentRef) -> bytes:
     if len(data) != content.size_bytes or hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Archived original does not match the stored hash and size")
     return data
+
+
+def read_upload(store: PipelineStore, incoming: Incoming, data_dir: Path, upload: Upload) -> bytes:
+    """The upload's bytes: its incoming file, or the archived original once that is removed."""
+    if upload.source.exists():
+        incoming.verify(upload)
+        return read_regular_file(upload.source, upload.size_bytes)
+    with store.connection() as connection:
+        content = content_ref(connection, upload.id)
+    if content is None:
+        raise FileNotFoundError("The upload's file is missing")
+    return read_original(data_dir, content)
 
 
 @dataclass(frozen=True)

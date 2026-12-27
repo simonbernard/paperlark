@@ -126,7 +126,7 @@ def metadata_date(image: Image.Image) -> tuple[str, datetime] | None:
     return None
 
 
-def technical(content: bytes, _filename: str) -> Technical:
+def technical(content: bytes) -> Technical:
     with open_image(content) as (image, format):
         metadata: dict[str, object] = {
             "format": format.lower(),
@@ -160,7 +160,7 @@ def content(data: bytes) -> Extracted:
     with open_image(data) as (image, _format):
         with ImageOps.exif_transpose(image) as oriented:
             jpeg = jpeg_preview(oriented, VISION_SIZE)
-    return Extracted(images=((1, jpeg),), may_be_photo=True)
+    return Extracted(images=((1, jpeg),))
 
 
 FORMATS = tuple(

@@ -7,32 +7,72 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
+from paperlark.library.documents import Library
+from paperlark.library.folders import valid_path
+
 StepStatus = Literal["pending", "succeeded", "failed", "skipped"]
 PageSource = Literal["text_layer", "vision", "plain", "html"]
-Kind = Literal["document", "photo"]
-Library = Literal["documents", "photos"]
+Origin = Literal["upload", "move"]
+
+
+@dataclass(frozen=True)
+class UploadTarget:
+    """Where an upload goes: a new file in a library, or new content of a known document.
+
+    A new file names its library and goes to an existing folder of that library,
+    or to the inbox (documents are then named and filed automatically). Without
+    either, a document lies in the root and a photo in its date folder. An
+    update names the document and the revision the client last saw; it runs
+    the pipeline of the document's library, which the server fills in.
+    """
+
+    library: Library | None = None
+    folder_path: str | None = None
+    inbox: bool = False
+    document_id: UUID | None = None
+    expected_revision: int | None = None
+
+    @property
+    def is_update(self) -> bool:
+        return self.document_id is not None
+
+    def validate(self) -> None:
+        """Raise ValueError with a message for the client if the target is inconsistent."""
+        if (self.document_id is None) != (self.expected_revision is None):
+            raise ValueError("document_id and expected_revision belong together")
+        if self.expected_revision is not None and self.expected_revision < 1:
+            raise ValueError("Expected revision must be positive")
+        if self.is_update and (self.library is not None or self.folder_path is not None or self.inbox):
+            raise ValueError("Updates keep their library and folders")
+        if not self.is_update and self.library is None:
+            raise ValueError("New uploads need a library")
+        if self.folder_path is not None and self.inbox:
+            raise ValueError("A file goes either into a folder or into the inbox")
+        if self.folder_path is not None and not valid_path(self.folder_path):
+            raise ValueError("Invalid target folder")
 
 
 @dataclass(frozen=True)
 class Upload:
-    """Server-owned receipt issued only after durable upload completion."""
+    """One pipeline run: a received file (a receipt issued only after durable
+    upload completion), or a document moved to the other library."""
 
     id: UUID
     source: Path
     original_filename: str
     size_bytes: int
     declared_mime_type: str | None = None
-    # Set for a new version of a known document.
-    document_id: UUID | None = None
-    expected_revision: int | None = None
-    # Where a new file goes: its library, and the folder the user put it in
-    # (none means the root), or the inbox to be named and filed automatically.
-    library: Library | None = None
-    folder_path: str | None = None
-    inbox: bool = False
+    target: UploadTarget = UploadTarget(library="documents")
     # When the client last modified the file; a date for photos without one in the bytes.
     client_modified_at: datetime | None = None
     created_at: datetime | None = None
+    origin: Origin = "upload"
+
+    @property
+    def library(self) -> Library:
+        """The library whose pipeline runs."""
+        assert self.target.library is not None
+        return self.target.library
 
 
 @dataclass(frozen=True)
@@ -45,7 +85,6 @@ class ContentRef:
     size_bytes: int
     format: str
     mime_type: str
-    kind: Kind | None = None
     technical: Mapping[str, Any] | None = None
     preview_path: str | None = None
     captured_at: datetime | None = None
@@ -91,12 +130,12 @@ class StepFailed(ValueError):
         self.message = message
 
 
+class StepNotFound(LookupError):
+    """The step is not part of the run's pipeline."""
+
+
 class PrerequisiteMissing(ValueError):
     """A step ran before the steps it depends on succeeded."""
-
-
-class StaleRun(RuntimeError):
-    """The caller lost its claim on the work; its result must not be stored."""
 
 
 class StepError(RuntimeError):

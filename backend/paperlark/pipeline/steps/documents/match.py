@@ -1,12 +1,12 @@
-"""Step 8: match the document with the user's folders; inbox documents without one go to the root."""
+"""Documents, step 7: match the document with the user's folders; inbox documents without one go to the root."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from uuid import UUID
 
 from psycopg import Connection
 
+from paperlark.jobs import library_match
 from paperlark.library import changes, documents, matching
 from paperlark.pipeline.step import Step, StepContext, Summary
 from paperlark.pipeline.store import Row
@@ -26,12 +26,10 @@ class MatchSummary(Summary):
     added: int
     removed: int
     outdated: bool
-    matcher_version: int
 
 
 class MatchFolders(Step[matching.MatchInput | None, Matched]):
     name = "match_folders"
-    requires = ("register_document",)
     failure = ("folder_matching_failed", "Could not match the document with folders")
     detailed_errors = True
     summary = MatchSummary
@@ -40,7 +38,7 @@ class MatchFolders(Step[matching.MatchInput | None, Matched]):
         with context.store.connection() as connection:
             row = connection.execute(
                 f"""
-                SELECT d.id, ({documents.matchable_condition()}) AS matchable
+                SELECT d.id, ({documents.matchable_condition()}) AND d.analysis_id = u.id AS matchable
                 FROM uploads AS u JOIN documents AS d ON d.id = u.document_id WHERE u.id = %s
                 """,
                 (context.upload.id,),
@@ -61,12 +59,9 @@ class MatchFolders(Step[matching.MatchInput | None, Matched]):
 
     def save(self, connection: Connection[Row], context: StepContext, output: Matched) -> StepRun:
         if output.input is None:
-            return StepRun(
-                self.name, "skipped",
-                message="Photos, kept media items, and deleted documents are not matched.",
-            )
-        # An outdated answer is not an error: the library job matches the document again.
-        return self.succeeded(**matching.apply(connection, output.input, output.choice))
-
-    def view(self, connection: Connection[Row], upload_id: UUID) -> dict[str, object]:
-        return {}
+            return self.skipped("The document changed meanwhile or is deleted; it is not matched.")
+        result = matching.apply(connection, output.input, output.choice)
+        if result["outdated"]:
+            # Not an error: the document stays stale and the library job matches it again.
+            library_match.request(connection, delay_seconds=0)
+        return self.succeeded(**result)

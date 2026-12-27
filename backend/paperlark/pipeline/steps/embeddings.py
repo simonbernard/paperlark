@@ -1,4 +1,4 @@
-"""Step 8: embed text chunks per page for semantic search; independent of filing."""
+"""Last step of both pipelines: embed the analysis' text in chunks per page for semantic search."""
 
 from __future__ import annotations
 
@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from psycopg import Connection
 
 from paperlark.core.config import Settings
-from paperlark.pipeline.models import ModelClient
+from paperlark.core.models import ModelClient
+from paperlark.pipeline import analysis
 from paperlark.pipeline.step import Step, StepContext, Summary
-from paperlark.pipeline.store import Row, load_pages, require_content
+from paperlark.pipeline.store import Row
 from paperlark.pipeline.types import Page, StepRun
 
-# Must match the vector column in migration 20261222_0011.
+# Must match the vector column in the migration.
 DIMENSION = 1024
 CHUNK_CHARACTERS = 1500
 OVERLAP_CHARACTERS = 200
@@ -91,39 +92,23 @@ def vector_literal(vector: tuple[float, ...] | list[float]) -> str:
     return "[" + ",".join(repr(float(value)) for value in vector) + "]"
 
 
+NO_TEXT = "No text to embed."
+
+
 class EmbeddingSummary(Summary):
     chunk_count: int
     model: str
-    reused: bool
 
 
 class CreateEmbeddings(Step[tuple[Page, ...], list[Chunk]]):
     name = "create_embeddings"
-    requires = ("extract_content",)
     failure = ("embedding_failed", "Could not create embeddings")
     detailed_errors = True
-    content_scoped = True
     summary = EmbeddingSummary
-
-    def reuse(self, context: StepContext) -> StepRun | None:
-        """Chunks belong to the bytes; reuse those embedded with the current model."""
-        model = context.settings.embedding_model
-        with context.store.connection() as connection:
-            row = connection.execute(
-                """
-                SELECT count(*) AS count FROM uploads AS u
-                JOIN content_chunks AS ch ON ch.content_id = u.content_id
-                WHERE u.id = %s AND ch.model = %s
-                """,
-                (context.upload.id, model),
-            ).fetchone()
-        if row is None or not row["count"]:
-            return None
-        return self.succeeded(chunk_count=row["count"], model=model, reused=True)
 
     def load(self, context: StepContext) -> tuple[Page, ...]:
         with context.store.connection() as connection:
-            return load_pages(connection, context.upload.id)
+            return analysis.load_pages(connection, context.upload.id)
 
     def run(self, context: StepContext, input: tuple[Page, ...]) -> list[Chunk]:
         chunks = chunk_pages(input)
@@ -136,28 +121,28 @@ class CreateEmbeddings(Step[tuple[Page, ...], list[Chunk]]):
         ]
 
     def save(self, connection: Connection[Row], context: StepContext, output: list[Chunk]) -> StepRun:
-        content = require_content(connection, context.upload.id)
+        run_id = context.upload.id
         model = context.settings.embedding_model
-        connection.execute("DELETE FROM content_chunks WHERE content_id = %s", (content.id,))
+        analysis.ensure(connection, run_id, context.upload.library)
+        connection.execute("DELETE FROM analysis_chunks WHERE analysis_id = %s", (run_id,))
         with connection.cursor() as cursor:
             cursor.executemany(
                 """
-                INSERT INTO content_chunks (content_id, chunk, page_from, page_to, text, embedding, model)
+                INSERT INTO analysis_chunks (analysis_id, chunk, page_from, page_to, text, embedding, model)
                 VALUES (%s, %s, %s, %s, %s, %s::vector, %s)
                 """,
                 [
                     (
-                        content.id, chunk.chunk, chunk.page_from, chunk.page_to, chunk.text,
+                        run_id, chunk.chunk, chunk.page_from, chunk.page_to, chunk.text,
                         vector_literal(chunk.embedding), model,
                     )
                     for chunk in output
                 ],
             )
+        connection.execute(
+            "UPDATE analyses SET embedding_model = %s, updated_at = now() WHERE id = %s",
+            (model, run_id),
+        )
         if not output:
-            return StepRun(
-                self.name, "skipped",
-                self.summary(chunk_count=0, model=model, reused=False).model_dump(),
-                message="No text to embed.",
-            )
-        return self.succeeded(chunk_count=len(output), model=model, reused=False)
-
+            return self.skipped(NO_TEXT, chunk_count=0, model=model)
+        return self.succeeded(chunk_count=len(output), model=model)

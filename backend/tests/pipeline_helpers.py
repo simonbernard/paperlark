@@ -28,7 +28,8 @@ class Archived:
             uuid4(), stored.sha256, str(stored.archive_path), stored.size_bytes,
             format.name, identified.mime_type,
         )
-        self.context = StepContext(upload, data_dir, settings, models, None, None)  # type: ignore[arg-type]
+        settings = settings.model_copy(update={"data_dir": data_dir})
+        self.context = StepContext(upload, settings, models, None, None)  # type: ignore[arg-type]
 
     def run(self, step):
         original = Original(self.content, read_original(self.data_dir, self.content))

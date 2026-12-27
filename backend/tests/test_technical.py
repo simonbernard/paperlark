@@ -10,7 +10,6 @@ from PIL import Image
 from pypdf import PdfWriter
 
 from paperlark.pipeline.steps.technical import ExtractTechnicalData
-from paperlark.pipeline.types import StepFailed
 from pipeline_helpers import Archived
 
 
@@ -123,7 +122,8 @@ class TechnicalExtractionTests(unittest.TestCase):
                 self.assertEqual(metadata["encoding"], encoding)
                 self.assertEqual(metadata["character_count"], len(text))
                 self.assertEqual(metadata["line_count"], len(text.splitlines()))
-                self.assertEqual(metadata["extension_hint"], Path(filename).suffix)
+                # Technical data belongs to the bytes, never to one upload's name.
+                self.assertNotIn("extension_hint", metadata)
                 self.assertEqual(metadata["trailing_newline"], text.endswith(("\n", "\r")))
                 if filename.endswith(".md"):
                     self.assertEqual(metadata["line_endings"], ["CRLF", "LF", "CR"])
@@ -174,13 +174,6 @@ class TechnicalExtractionTests(unittest.TestCase):
         path.symlink_to(context.source)
         with self.assertRaises(OSError):
             context.preview(result)
-
-    def test_office_extraction_is_explicitly_not_supported_without_unpacking(self):
-        context = self.context(b"PK\x03\x04", "document.docx")
-        with self.assertRaises(StepFailed) as failure:
-            context.extract()
-        self.assertEqual(failure.exception.code, "technical_format_not_supported")
-        self.assertFalse(list(self.data_dir.rglob("*.technical-preview.*")))
 
     def test_concurrent_duplicate_pdfs_share_a_preview(self):
         writer = PdfWriter()

@@ -1,10 +1,11 @@
-"""Step 2: identify the format from the bytes and reject what cannot be processed."""
+"""Step 1 of both pipelines: identify the format and reject what the library cannot process."""
 
 from __future__ import annotations
 
 from psycopg import Connection
 
 from paperlark.pipeline import formats
+from paperlark.pipeline.archive import read_upload
 from paperlark.pipeline.formats.base import Identification
 from paperlark.pipeline.step import Step, StepContext, Summary
 from paperlark.pipeline.store import Row
@@ -22,18 +23,23 @@ class IdentifyAndValidate(Step[bytes, Identification]):
     summary = ValidationSummary
 
     def load(self, context: StepContext) -> bytes:
-        limit = context.settings.pipeline_upload_max_bytes
-        with context.upload.source.open("rb") as stream:
-            return stream.read(limit + 1)
+        return read_upload(
+            context.store, context.incoming, context.settings.data_dir, context.upload,
+        )
 
     def run(self, context: StepContext, input: bytes) -> Identification:
         return formats.identify(
             input, context.upload.original_filename, context.settings.pipeline_upload_max_bytes,
+            context.upload.library,
         )
 
     def save(
         self, connection: Connection[Row], context: StepContext, output: Identification,
     ) -> StepRun:
+        connection.execute(
+            "UPDATE uploads SET format = %s, mime_type = %s, updated_at = now() WHERE id = %s",
+            (output.format, output.mime_type, context.upload.id),
+        )
         # A rejection is a result, not an error: it is stored and the upload quarantined.
         return StepRun(
             self.name, "succeeded" if output.accepted else "failed",

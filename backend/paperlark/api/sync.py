@@ -5,7 +5,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query, Request
 
 from paperlark.api.access import connection, library_errors, require_dev_api
-from paperlark.library import changes, documents, folders
+from paperlark.library import changes, folders
 
 router = APIRouter(dependencies=[Depends(require_dev_api)])
 
@@ -37,13 +37,13 @@ def snapshot(request: Request) -> dict[str, Any]:
     return {
         "change": change,
         "folders": [
-            {"id": item.id, "parent_id": item.parent_id, "name": item.name, "path": item.path}
+            {
+                "id": item.id, "library": item.library, "parent_id": item.parent_id,
+                "name": item.name, "path": item.path,
+            }
             for item in tree
         ],
-        "documents": [
-            {**row, "path": documents.photo_path(row["taken_on"]) if row["taken_on"] else None}
-            for row in rows
-        ],
+        "documents": rows,
     }
 
 

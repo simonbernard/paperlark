@@ -15,7 +15,7 @@ VISION_SIZE = 2048
 
 @dataclass(frozen=True)
 class Identification:
-    """What step 2 learned about the bytes; `error_code` marks a rejection."""
+    """What validation (step 1) learned about the bytes; `error_code` marks a rejection."""
 
     format: str | None = None
     mime_type: str | None = None
@@ -50,8 +50,6 @@ class Extracted:
 
     pages: tuple[Page, ...] = ()
     images: tuple[tuple[int, bytes], ...] = ()
-    # Only a standalone image may turn out to be a photo rather than a document.
-    may_be_photo: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,7 +58,8 @@ class Format:
 
     name: str
     archive_extension: str
-    technical: Callable[[bytes, str], Technical] | None = None
+    # Both read only the bytes: their results are stored once per hash.
+    technical: Callable[[bytes], Technical] | None = None
     content: Callable[[bytes], Extracted] | None = None
 
 

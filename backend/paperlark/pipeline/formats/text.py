@@ -4,7 +4,6 @@ import re
 from email import policy
 from email.parser import BytesHeaderParser
 from html.parser import HTMLParser
-from pathlib import Path
 
 from paperlark.pipeline.formats.base import (
     Extracted, Format, Identification, Technical, recognized, rejected,
@@ -49,7 +48,7 @@ def validate(content: bytes) -> Identification:
     )
 
 
-def technical(content: bytes, filename: str) -> Technical:
+def technical(content: bytes) -> Technical:
     text, encoding = decode(content)
     crlf = text.count("\r\n")
     metadata: dict[str, object] = {
@@ -65,9 +64,6 @@ def technical(content: bytes, filename: str) -> Technical:
         "trailing_newline": text.endswith(("\r", "\n")),
         "preview_truncated": len(text) > TEXT_PREVIEW_CHARACTERS,
     }
-    extension = Path(filename).suffix.lower()
-    if extension:
-        metadata["extension_hint"] = extension
     return Technical(metadata, text[:TEXT_PREVIEW_CHARACTERS].encode("utf-8"), ".txt")
 
 

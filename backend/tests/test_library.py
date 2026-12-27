@@ -8,11 +8,13 @@ from PIL.PngImagePlugin import PngInfo
 
 from api_case import TESTER, ApiTestCase, facts_answer
 from paperlark.jobs.handlers import JobHandlers
-from paperlark.jobs.kinds import MATCH_LIBRARY, MATCH_LIBRARY_JOB_ID
-from paperlark.jobs.queue import Job
+from paperlark.jobs.kinds import LIBRARY_PRIORITY, MATCH_LIBRARY, MATCH_LIBRARY_JOB_ID
+from paperlark.jobs.queue import Job, JobQueue
+from paperlark.pipeline.facts.answer import PhotoFactsAnswer
 from paperlark.library import knowledge, matching
+from paperlark.library.matching import MatchAnswer
 from paperlark.pipeline.types import StepError
-from paperlark.pipeline.vision import VisionResult
+from paperlark.pipeline.vision import PageReading
 
 
 def image(color="white", captured=None, format="PNG", text=None):
@@ -30,8 +32,8 @@ def image(color="white", captured=None, format="PNG", text=None):
     return buffer.getvalue()
 
 
-PHOTO = VisionResult(visible_text="", description="Green meadow", kind="photo")
-RECEIPT = VisionResult(visible_text="Telekom Rechnung 12,50 EUR", description="A receipt", kind="document")
+MEADOW_PAGE = PageReading(visible_text="", description="Green meadow")
+RECEIPT = PageReading(visible_text="Telekom Rechnung 12,50 EUR", description="A receipt")
 
 
 class LibraryTests(ApiTestCase):
@@ -58,8 +60,8 @@ class LibraryTests(ApiTestCase):
         )
 
     def rematch(self, upload_id, *folders):
-        with patch.object(self.models, "generate_json", side_effect=self.answers(folders=folders)):
-            return self.runner.run(UUID(upload_id), "match_folders")
+        self.script(folders=folders)
+        return self.runner.run(UUID(upload_id), "match_folders")
 
     def open(self):
         return self.client.get("/api/documents?open=true").json()
@@ -68,23 +70,22 @@ class LibraryTests(ApiTestCase):
         return [item["name"] for item in self.open() if item["library"] == "documents"]
 
     def run_library_job(self, folders=(), **answers):
+        """Run the library job once; returns its result and how many matches it asked for."""
         job = Job(MATCH_LIBRARY_JOB_ID, MATCH_LIBRARY, {}, 1, 3, uuid4())
-        with patch.object(
-            self.models, "generate_json", side_effect=self.answers(folders=folders, **answers),
-        ) as model:
-            result = JobHandlers(self.runner)(job, lambda _connection: True)
-        return result, model.call_count
+        self.script(folders=folders, **answers)
+        self.models.reset()
+        result = JobHandlers(self.runner)(job, lambda _connection: True)
+        return result, len(self.models.calls_for(MatchAnswer))
 
     def suggested(self, document_id):
         item = next(item for item in self.open() if item["id"] == document_id)
         return [(entry["path"], entry["new"]) for entry in item["suggestions"]]
 
     def test_uploads_go_to_their_folder_or_the_root_and_keep_their_name(self):
-        _, placed = self.filed(b"Rechnung", folder="Auto/Versicherung", filename="Police.txt")
+        self.folder("Versicherung", self.folder("Auto"))
+        _, placed = self.filed(b"Rechnung", folder="auto/versicherung", filename="Police.txt")
         self.assertEqual(placed["filename"], "Police.txt")
         self.assertEqual(self.places(placed), [("Auto/Versicherung", "manual")])
-        paths = [item["path"] for item in self.client.get("/api/folders").json()]
-        self.assertEqual(paths, ["Auto", "Auto/Versicherung"])
         _, loose = self.filed(b"Notiz", filename="Notiz.txt")
         self.assertEqual((self.places(loose), self.root()), ([], ["Notiz.txt"]))
         _, twin = self.filed(b"Notiz 2", filename="notiz.txt")
@@ -93,21 +94,60 @@ class LibraryTests(ApiTestCase):
         _, foldered = self.filed(b"Notiz 3", folder="Auto", filename="Notiz.txt")
         self.assertEqual(foldered["filename"], "Notiz.txt")
 
-    def test_updates_of_a_trashed_document_fail_permanently(self):
-        _, document = self.filed(b"Alt", filename="Alt.txt")
-        self.assertEqual(self.client.delete(f"/api/documents/{document['id']}", headers=TESTER).status_code, 200)
+    def test_uploads_never_create_folders(self):
         response = self.client.post(
-            "/api/uploads", params={"filename": "Alt.txt", "document_id": document["id"],
-                                    "expected_revision": document["revision"]},
-            content=b"Neu", headers=TESTER,
+            "/api/uploads", params={"filename": "a.txt", "library": "documents", "folder": "Neu"},
+            content=b"Brief", headers=TESTER,
         )
-        upload_id = response.json()["upload_id"]
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(self.client.get("/api/folders").json(), [])
+        self.assertEqual(list((self.data_dir / "uploads").iterdir()), [])
+        # Deleted after the upload was accepted: the upload fails for good.
+        folder = self.folder("Alt")
+        upload_id = self.upload_to(b"Brief", folder="Alt")
+        self.client.delete(f"/api/folders/{folder}", headers=TESTER)
         with self.assertRaises(StepError) as raised:
             self.process(upload_id)
         self.assertFalse(raised.exception.transient)
-        self.assertEqual(self.store.get(UUID(upload_id))["state"], "failed")
         failed = self.runner.results(UUID(upload_id))["register_document"]
-        self.assertEqual(failed["error_code"], "document_deleted")
+        self.assertEqual(failed["error_code"], "folder_not_found")
+        self.assertEqual(self.client.get("/api/folders").json(), [])
+
+    def test_a_new_version_restores_a_trashed_document(self):
+        # An edit wins over a deletion, e.g. when a sync client edited a file deleted elsewhere.
+        self.folder("Alt")
+        _, document = self.filed(b"Alt", folder="Alt", filename="Alt.txt")
+        url = f"/api/documents/{document['id']}"
+        update = {"filename": "Alt.txt", "document_id": document["id"],
+                  "expected_revision": document["revision"]}
+        waiting = self.upload_to_params(update, b"Neu")
+        self.assertEqual(self.client.delete(url, headers=TESTER).status_code, 200)
+        # Deleted while the upload waited: it comes back with the new content.
+        self.process(waiting)
+        restored = self.client.get(url).json()
+        self.assertEqual(
+            (restored["deleted_at"], restored["revision"], self.places(restored)),
+            (None, 2, [("Alt", "manual")]),
+        )
+        # Deleted before the upload: accepted, and restored the same way.
+        self.client.delete(url, headers=TESTER)
+        again = self.upload_to_params({**update, "expected_revision": 2}, b"Neuer")
+        self.process(again)
+        self.assertEqual(
+            (self.client.get(url).json()["deleted_at"], self.client.get(url).json()["revision"]),
+            (None, 3),
+        )
+        # An outdated revision is still a conflict, trash or not.
+        self.client.delete(url, headers=TESTER)
+        stale = self.client.post(
+            "/api/uploads", params={**update, "expected_revision": 2}, content=b"x", headers=TESTER,
+        )
+        self.assertEqual(stale.status_code, 409, stale.text)
+
+    def upload_to_params(self, params, content):
+        response = self.client.post("/api/uploads", params=params, content=content, headers=TESTER)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()["upload_id"]
 
     def test_answers_for_outdated_folders_or_content_are_dropped_and_matched_again(self):
         _, document = self.filed(b"Police", filename="Police.txt")
@@ -120,10 +160,10 @@ class LibraryTests(ApiTestCase):
         self.assertEqual((result["matched"], calls), (1, 1))
         moved = self.client.get(f"/api/documents/{document['id']}").json()
         self.assertEqual(self.places(moved), [("Versicherungen", "automatic")])
-        # Neither the answer for the old folders nor one for other content undoes it.
+        # Neither the answer for the old folders nor one for another analysis undoes it.
         with self.pool.connection() as connection, connection.transaction():
             current = matching.load_input(connection, UUID(document["id"]))
-            for outdated in (stale, dataclasses.replace(current, content_id=uuid4())):
+            for outdated in (stale, dataclasses.replace(current, analysis_id=uuid4())):
                 self.assertTrue(matching.apply(connection, outdated, matching.Choice())["outdated"])
         moved = self.client.get(f"/api/documents/{document['id']}").json()
         self.assertEqual(self.places(moved), [("Versicherungen", "automatic")])
@@ -226,10 +266,8 @@ class LibraryTests(ApiTestCase):
         self.process(cinema, new_folder={"name": "Kino", "parent_path": None, "reason": "Tickets"})
         self.client.post("/api/suggestions/new-folders/dismiss", json={"path": "Kino"}, headers=TESTER)
         self.assertEqual(self.suggested(self.document_of(cinema)["id"]), [])
-        with patch.object(self.models, "generate_json", side_effect=self.answers(
-            new_folder={"name": "kino", "parent_path": None, "reason": "Tickets"},
-        )):
-            self.runner.run(UUID(cinema), "match_folders")
+        self.script(new_folder={"name": "kino", "parent_path": None, "reason": "Tickets"})
+        self.runner.run(UUID(cinema), "match_folders")
         with self.pool.connection() as connection:
             stored = connection.execute(
                 "SELECT count(*) AS n FROM suggestions WHERE document_id = %s",
@@ -240,13 +278,11 @@ class LibraryTests(ApiTestCase):
     def test_inbox_documents_are_named_and_filed_or_left_in_the_root(self):
         self.folder("Telekom")
         upload_id = self.upload_to(b"Rechnung", inbox=True, filename="scan.txt")
-        with patch.object(self.models, "generate_json", side_effect=self.answers()), \
-                patch.object(self.models, "embed"):
-            for step in (
-                "identify_and_validate", "hash_and_store_original", "extract_technical_data",
-                "extract_content", "extract_facts", "register_document",
-            ):
-                self.runner.run(UUID(upload_id), step)
+        for step in (
+            "identify_and_validate", "hash_and_store_original", "extract_technical_data",
+            "extract_content", "extract_facts", "register_document",
+        ):
+            self.runner.run(UUID(upload_id), step)
         inbox = self.client.get("/api/documents?inbox=true").json()
         self.assertEqual([item["name"] for item in inbox], ["2024-12-03 Telekom Rechnung 4711.txt"])
         self.assertEqual(self.root(), [])
@@ -257,72 +293,154 @@ class LibraryTests(ApiTestCase):
         self.assertEqual((unfiled["inbox"], self.places(unfiled)), (False, []))
         self.assertEqual(self.root(), ["2024-12-03 Telekom Rechnung 4711.txt"])
 
-    def test_inboxes_sort_by_content_in_both_directions(self):
-        with patch("paperlark.pipeline.vision.transcribe", return_value=PHOTO):
-            photo = self.upload_to(image(), inbox=True, filename="IMG_1.png")
-            self.process(photo, facts=facts_answer(new_partner_name=None, filename="Wiese"), vision=PHOTO)
-            kept = self.upload_to(image("blue"), folder="Fotos", filename="IMG_2.png")
-            self.process(kept, vision=PHOTO)
-        with patch("paperlark.pipeline.vision.transcribe", return_value=RECEIPT):
-            receipt = self.upload_to(image("red"), library="photos", inbox=True, filename="IMG_3.png")
-            self.process(receipt, vision=RECEIPT)
-        moved = self.document_of(photo)
-        day = self.store.get(UUID(photo))["created_at"].date()
-        self.assertEqual((moved["library"], moved["filename"]), ("photos", f"{day} Wiese.png"))
-        self.assertEqual(self.document_of(kept)["library"], "documents")
+    def test_the_chosen_library_is_final_and_photos_keep_their_names(self):
+        # Whatever an image shows, it stays in the library it was uploaded to.
+        receipt = self.upload_to(image("red"), library="photos", inbox=True, filename="IMG_3.png")
+        self.process(receipt)
+        photo = self.upload_to(image(), inbox=True, filename="IMG_1.png")
+        self.process(photo, facts=facts_answer(filename="Wiese"), vision=MEADOW_PAGE)
         self.assertEqual(
-            (self.document_of(receipt)["library"], self.document_of(receipt)["filename"]),
-            ("documents", "2024-12-03 Telekom Rechnung 4711.png"),
+            [(item["library"], item["filename"]) for item in map(self.document_of, (receipt, photo))],
+            [("photos", "IMG_3.png"), ("documents", "Wiese.png")],
         )
-        text = self.upload_to(b"Brief", library="photos", inbox=True)
-        self.process(text)
-        self.assertEqual(self.document_of(text)["library"], "documents")
-        stays = self.upload_to(b"Notiz", library="photos", filename="Notiz.txt")
-        self.process(stays)
-        self.assertEqual(self.document_of(stays)["library"], "photos")
 
-    def test_document_images_in_the_media_library_are_only_suggested(self):
+    def test_photos_are_always_in_one_photo_folder(self):
+        holiday = self.folder("Urlaub", library="photos")
+        alps = self.folder("Alpen", holiday)
         telekom = self.folder("Telekom")
-        with patch("paperlark.pipeline.vision.transcribe", return_value=RECEIPT):
-            receipts = []
-            for color in ("red", "green"):
-                upload_id = self.upload_to(image(color), library="photos", filename=f"IMG_{color}.png")
-                self.process(upload_id, folders=["Telekom"], vision=RECEIPT)
-                receipts.append(self.document_of(upload_id))
-        self.assertEqual([item["library"] for item in receipts], ["photos", "photos"])
-        self.assertEqual(self.places(receipts[0]), [])
-        self.assertEqual(self.suggested(receipts[0]["id"]), [("Telekom", False)])
+        for library, folder in [("photos", "Telekom"), ("documents", "Urlaub")]:
+            response = self.client.post(
+                "/api/uploads", params={"filename": "a.png", "library": library, "folder": folder},
+                content=image(), headers=TESTER,
+            )
+            self.assertEqual(response.status_code, 404, response.text)
+        placed = self.upload_to(
+            image(captured="2024:08:14 10:00:00", format="JPEG"), library="photos", folder="urlaub",
+            filename="IMG_1.jpg",
+        )
+        self.process(placed)
+        dated = self.upload_to(
+            image("red", captured="2024:08:20 10:00:00", format="JPEG"), library="photos", inbox=True,
+            filename="IMG_2.jpg",
+        )
+        self.process(dated)
+        photo, other = map(self.document_of, (placed, dated))
+        self.assertEqual(
+            [(item["filename"], self.places(item)) for item in (photo, other)],
+            [("IMG_1.jpg", [("Urlaub", "manual")]), ("IMG_2.jpg", [("2024/2024-08", "manual")])],
+        )
+        listed = self.client.get("/api/folders?library=photos").json()
+        self.assertEqual(
+            [item["path"] for item in listed], ["2024", "2024/2024-08", "Urlaub", "Urlaub/Alpen"],
+        )
+        url = f"/api/documents/{photo['id']}"
+        moved = self.client.put(f"{url}/folders/{alps}", headers=TESTER).json()
+        self.assertEqual((moved["taken_on"], self.places(moved)), ("2024-08-14", [("Urlaub/Alpen", "manual")]))
+        taken_out = self.client.delete(f"{url}/folders/{alps}", headers=TESTER)
+        self.assertEqual(taken_out.status_code, 422, taken_out.text)
+        # An empty date folder is a folder like any other.
+        july = self.folder("2024-07", next(item["id"] for item in listed if item["path"] == "2024"))
+        redated = self.client.put(f"{url}/folders/{july}", headers=TESTER).json()
+        self.assertEqual((redated["taken_on"], self.places(redated)), ("2024-07-14", [("2024/2024-07", "manual")]))
+        self.client.put(f"{url}/folders/{alps}", headers=TESTER)
+        deleted = self.client.delete(f"/api/folders/{holiday}", headers=TESTER).json()
+        self.assertEqual(deleted["trashed_documents"], 1)
+        restored = self.client.post(f"{url}/restore", headers=TESTER).json()
+        self.assertEqual(self.places(restored), [("2024/2024-07", "manual")])
+        # A document folder moves the photo to the documents.
+        filed = self.client.put(f"{url}/folders/{telekom}", headers=TESTER).json()
+        self.assertEqual((filed["library"], self.places(filed)), ("documents", [("Telekom", "manual")]))
+
+    def moves(self):
+        with self.pool.connection() as connection:
+            return [
+                (str(row["id"]), str(row["document_id"]), row["library"]) for row in connection.execute(
+                    "SELECT id, document_id, library FROM uploads WHERE origin = 'move' ORDER BY created_at",
+                ).fetchall()
+            ]
+
+    def test_a_moved_file_runs_the_pipeline_of_its_new_library(self):
+        telekom = self.folder("Telekom")
+        receipts = []
+        for color in ("red", "green"):
+            upload_id = self.upload_to(image(color), library="photos", filename=f"IMG_{color}.png")
+            self.process(upload_id, folders=["Telekom"])
+            receipts.append(self.document_of(upload_id))
+        # Photos are never matched; they lie in their date folders.
+        self.assertEqual(self.models.calls_for(MatchAnswer), [])
+        self.assertEqual(
+            [self.places(item) for item in receipts],
+            [[(f"{item['taken_on'][:4]}/{item['taken_on'][:7]}", "manual")] for item in receipts],
+        )
+        # Moved at once, keeping the name; the analysis follows.
         moved = self.client.put(
             f"/api/documents/{receipts[0]['id']}/folders/{telekom}", headers=TESTER,
         ).json()
         self.assertEqual(
-            (moved["library"], moved["taken_on"], moved["filename"], self.places(moved)),
-            ("documents", None, "2024-12-03 Telekom Rechnung 4711.png", [("Telekom", "manual")]),
+            (moved["library"], moved["taken_on"], moved["filename"], self.places(moved), moved["analyzed"]),
+            ("documents", None, "IMG_red.png", [("Telekom", "manual")], False),
         )
-        kept = self.client.post(f"/api/documents/{receipts[1]['id']}/keep", headers=TESTER).json()
-        self.assertEqual((kept["library"], kept["library_confirmed"]), ("photos", True))
-        self.assertEqual(self.open(), [])
-        with self.pool.connection() as connection:
-            stale = knowledge.stale(connection, knowledge.load(connection))
-            moves = connection.execute(
-                "SELECT count(*) AS n FROM changes WHERE kind = 'document.moved'",
-            ).fetchone()
-        # The moved document is matched again as a document; the kept photo never.
-        self.assertEqual((stale, moves), ([UUID(moved["id"])], {"n": 1}))
+        loose = self.client.patch(
+            f"/api/documents/{receipts[1]['id']}", json={"library": "documents"}, headers=TESTER,
+        ).json()
+        self.assertEqual((loose["library"], self.places(loose)), ("documents", []))
+        self.assertEqual(self.root(), ["IMG_green.png"])
+        # Unanalyzed documents wait for their run instead of being matched by the library job.
+        result, calls = self.run_library_job(folders=["Telekom"])
+        self.assertEqual((result["stale"], calls), (0, 0))
+        runs = self.moves()
+        self.assertEqual(
+            [(document, library) for _, document, library in runs],
+            [(receipts[0]["id"], "documents"), (receipts[1]["id"], "documents")],
+        )
+        self.models.reset()
+        for run_id, _, _ in runs:
+            self.process(run_id, vision=RECEIPT, folders=["Telekom"])
+        status = self.client.get(f"/api/uploads/{runs[0][0]}").json()
+        self.assertEqual((status["origin"], status["state"]), ("move", "filed"))
+        self.assertEqual([step["step"] for step in status["steps"]], [
+            "extract_content", "extract_facts", "register_document", "match_folders",
+            "create_embeddings",
+        ])
+        self.assertEqual(len(self.models.calls_for(PageReading)), 2)
+        self.assertEqual(self.models.calls_for(PhotoFactsAnswer), [])
+        moved, loose = (self.client.get(f"/api/documents/{item['id']}").json() for item in receipts)
+        self.assertEqual(
+            [(item["analyzed"], item["filename"], self.places(item)) for item in (moved, loose)],
+            [(True, "IMG_red.png", [("Telekom", "manual")]), (True, "IMG_green.png", [("Telekom", "automatic")])],
+        )
+        self.assertEqual(moved["content"]["partner_name"], "Telekom")
+        # Back to the photos: only images, into their date folder, analyzed as photos.
+        _, letter = self.filed(b"Brief", filename="Brief.txt")
+        refused = self.client.patch(
+            f"/api/documents/{letter['id']}", json={"library": "photos"}, headers=TESTER,
+        )
+        self.assertEqual(refused.status_code, 422, refused.text)
+        back = self.client.patch(
+            f"/api/documents/{moved['id']}", json={"library": "photos"}, headers=TESTER,
+        ).json()
+        self.assertEqual(
+            (back["library"], back["analyzed"], self.places(back)),
+            ("photos", False, [(f"{back['taken_on'][:4]}/{back['taken_on'][:7]}", "manual")]),
+        )
+        run_id, _, library = self.moves()[-1]
+        self.assertEqual(library, "photos")
+        self.process(run_id)
+        self.assertTrue(self.client.get(f"/api/documents/{moved['id']}").json()["analyzed"])
+        self.assertEqual(len(self.models.calls_for(PhotoFactsAnswer)), 1)
 
     def test_photos_are_dated_by_metadata_then_by_the_client(self):
-        with patch("paperlark.pipeline.vision.transcribe", return_value=PHOTO):
-            dated = self.upload_to(
-                image("red", text={"Creation Time": "2020-01-01T00:30:00+02:00"}), library="photos",
-                filename="a.png", modified_at="2021-05-06T10:00:00",
-            )
-            self.process(dated, vision=PHOTO)
-            # Local times keep their day; shifting them to UTC would change the month.
-            modified = self.upload_to(
-                image("blue"), library="photos", filename="b.png",
-                modified_at="2021-06-01T00:30:00+02:00",
-            )
-            self.process(modified, vision=PHOTO)
+        dated = self.upload_to(
+            image("red", text={"Creation Time": "2020-01-01T00:30:00+02:00"}), library="photos",
+            filename="a.png", modified_at="2021-05-06T10:00:00",
+        )
+        self.process(dated)
+        # Local times keep their day; shifting them to UTC would change the month.
+        modified = self.upload_to(
+            image("blue"), library="photos", filename="b.png",
+            modified_at="2021-06-01T00:30:00+02:00",
+        )
+        self.process(modified)
         self.assertEqual(
             (self.document_of(dated)["taken_on"], self.document_of(modified)["taken_on"]),
             ("2020-01-01", "2021-06-01"),
@@ -428,14 +546,13 @@ class LibraryTests(ApiTestCase):
 
     def test_media_library_pages_photos_by_day(self):
         days = {}
-        with patch("paperlark.pipeline.vision.transcribe", return_value=PHOTO):
-            for name, captured in [
-                ("a.jpg", "2024:06:01 12:00:00"), ("b.jpg", "2023:01:01 08:00:00"),
-                ("c.jpg", "2024:06:01 13:00:00"),
-            ]:
-                upload_id = self.upload_to(image(captured=captured, format="JPEG"), library="photos", filename=name)
-                self.process(upload_id, facts=facts_answer(new_partner_name=None), vision=PHOTO)
-                days[name] = self.document_of(upload_id)["taken_on"]
+        for name, captured in [
+            ("a.jpg", "2024:06:01 12:00:00"), ("b.jpg", "2023:01:01 08:00:00"),
+            ("c.jpg", "2024:06:01 13:00:00"),
+        ]:
+            upload_id = self.upload_to(image(captured=captured, format="JPEG"), library="photos", filename=name)
+            self.process(upload_id)
+            days[name] = self.document_of(upload_id)["taken_on"]
         self.assertEqual(days, {"a.jpg": "2024-06-01", "b.jpg": "2023-01-01", "c.jpg": "2024-06-01"})
         first = self.client.get("/api/media?limit=2").json()
         rest = self.client.get(f"/api/media?limit=2&after={first['next']}").json()
@@ -449,29 +566,100 @@ class LibraryTests(ApiTestCase):
 
     def test_moving_a_photo_to_another_month_corrects_its_date(self):
         photos = []
-        with patch("paperlark.pipeline.vision.transcribe", return_value=PHOTO):
-            for color, captured in [("red", "2024:03:31 12:00:00"), ("blue", "2024:02:10 12:00:00")]:
-                upload_id = self.upload_to(
-                    image(color, captured=captured, format="JPEG"), library="photos", filename="a.jpg",
-                )
-                self.process(upload_id, facts=facts_answer(new_partner_name=None), vision=PHOTO)
-                photos.append(self.document_of(upload_id))
-        self.assertEqual([photo["path"] for photo in photos], ["2024/2024-03", "2024/2024-02"])
-        moved = self.client.patch(
-            f"/api/documents/{photos[0]['id']}", json={"path": "2024/2024-02"}, headers=TESTER,
+        for color, captured in [("red", "2024:03:31 12:00:00"), ("blue", "2024:02:10 12:00:00")]:
+            upload_id = self.upload_to(
+                image(color, captured=captured, format="JPEG"), library="photos", filename="a.jpg",
+            )
+            self.process(upload_id)
+            photos.append(self.document_of(upload_id))
+        self.assertEqual(
+            [self.places(photo) for photo in photos],
+            [[("2024/2024-03", "manual")], [("2024/2024-02", "manual")]],
+        )
+        february = photos[1]["memberships"][0]["folder_id"]
+        moved = self.client.put(
+            f"/api/documents/{photos[0]['id']}/folders/{february}", headers=TESTER,
         ).json()
         self.assertEqual(
-            (moved["taken_on"], moved["path"], moved["filename"]),
+            (moved["taken_on"], moved["memberships"][0]["path"], moved["memberships"][0]["filename"]),
             ("2024-02-29", "2024/2024-02", "a (2).jpg"),
         )
-        snapshot = {item["id"]: item["path"] for item in self.client.get("/api/snapshot").json()["documents"]}
-        self.assertEqual(snapshot[photos[0]["id"]], "2024/2024-02")
-        _, document = self.filed(b"Rechnung", filename="r.txt")
-        for target, body in [(photos[0]["id"], {"path": "2024/2023-02"}), (document["id"], {"path": "2024/2024-02"})]:
-            response = self.client.patch(f"/api/documents/{target}", json=body, headers=TESTER)
-            self.assertEqual(response.status_code, 422, response.text)
+        # A date folder named at upload sets the month as well.
+        upload_id = self.upload_to(
+            image("green", captured="2024:03:15 12:00:00", format="JPEG"), library="photos",
+            folder="2024/2024-02", filename="b.jpg",
+        )
+        self.process(upload_id)
+        self.assertEqual(self.document_of(upload_id)["taken_on"], "2024-02-15")
+
+    def test_same_bytes_are_analyzed_per_upload_and_keep_their_own_date(self):
+        first = self.upload_to(
+            image(), library="photos", inbox=True, filename="a.png", modified_at="2021-05-06T10:00:00",
+        )
+        self.process(first)
+        second = self.upload_to(
+            image(), library="photos", inbox=True, filename="b.png", modified_at="2022-07-08T10:00:00",
+        )
+        self.process(second)
+        self.assertEqual(len(self.models.calls_for(PhotoFactsAnswer)), 2)
+        self.assertEqual(
+            [(item["taken_on"], item["filename"]) for item in map(self.document_of, (first, second))],
+            [("2021-05-06", "a.png"), ("2022-07-08", "b.png")],
+        )
+        with self.pool.connection() as connection:
+            dates = connection.execute(
+                "SELECT count(*) AS n FROM analysis_attributes WHERE key = 'document_date'",
+            ).fetchone()
+        # A photo has no document date, only the day it was taken.
+        self.assertEqual(dates, {"n": 0})
+
+    def test_the_matcher_does_not_request_its_own_rerun(self):
+        self.folder("Versicherungen")
+        _, document = self.filed(b"Police", filename="Police.txt")
+        with self.pool.connection() as connection:
+            connection.execute("DELETE FROM jobs")
+            connection.execute(
+                "UPDATE documents SET matched_definitions = NULL WHERE id = %s", (document["id"],),
+            )
+        result, calls = self.run_library_job(["Versicherungen"])
+        self.assertEqual((result["matched"], calls), (1, 1))
+        self.assertEqual(self.places(self.client.get(f"/api/documents/{document['id']}").json()),
+                         [("Versicherungen", "automatic")])
+        with self.pool.connection() as connection:
+            self.assertEqual(connection.execute("SELECT count(*) AS n FROM jobs").fetchone(), {"n": 0})
+
+    def test_the_library_job_yields_to_waiting_uploads(self):
+        self.folder("Versicherungen")
+        documents = [self.filed(content, filename=f"{index}.txt")[1]
+                     for index, content in enumerate((b"Police 1", b"Police 2"))]
+        with self.pool.connection() as connection:
+            connection.execute("DELETE FROM jobs")
+            connection.execute(
+                "UPDATE documents SET matched_definitions = NULL WHERE id = ANY(%s)",
+                ([UUID(item["id"]) for item in documents],),
+            )
+        queue = JobQueue(self.pool, lease_seconds=60)
+        library = Job(MATCH_LIBRARY_JOB_ID, MATCH_LIBRARY, {}, 1, 3, uuid4(), LIBRARY_PRIORITY)
+        self.upload_to(b"Neu")
+        self.script(folders=["Versicherungen"])
+        self.models.reset()
+        result = JobHandlers(self.runner, queue)(library, lambda _connection: True)
+        # One document per run while an upload waits; the rest follows in the next run.
+        self.assertEqual((result["matched"], result["yielded"]), (1, True))
+        self.assertEqual(len(self.models.calls_for(matching.MatchAnswer)), 1)
+        upload = queue.claim()
+        assert upload is not None
+        self.assertNotEqual(upload.id, MATCH_LIBRARY_JOB_ID)
+        with self.pool.connection() as connection:
+            rerun = connection.execute(
+                "SELECT status FROM jobs WHERE id = %s", (MATCH_LIBRARY_JOB_ID,),
+            ).fetchone()
+        self.assertEqual(rerun, {"status": "queued"})
+        result = JobHandlers(self.runner, queue)(library, lambda _connection: True)
+        self.assertEqual((result["stale"], result["matched"], result["yielded"]), (1, 1, False))
 
     def test_snapshot_and_changes_describe_the_same_library(self):
+        self.folder("Auto")
         _, document = self.filed(b"Rechnung", folder="Auto", filename="a.txt")
         snapshot = self.client.get("/api/snapshot").json()
         self.assertEqual([item["path"] for item in snapshot["folders"]], ["Auto"])
