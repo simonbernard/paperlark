@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 import warnings
 from collections.abc import Iterator
@@ -25,8 +26,14 @@ PHOTO_EXTENSIONS = {
     "GIF": ".gif",
     "BMP": ".bmp",
 }
-MAX_FILE_BYTES = 25 * 1024 * 1024
-MAX_IMAGE_PIXELS = 32_000_000
+MAX_FILE_BYTES = 50 * 1024 * 1024
+# Enough for 200 MP phone cameras; decoding one takes about 600 MB of memory.
+MAX_IMAGE_PIXELS = 210_000_000
+# Formats whose frames are pages, as in scans and faxes. Other frames are
+# animation (GIF, WebP), the second view of a stereo pair (MPO), or depth maps
+# and bursts (HEIF): there the first frame is the image.
+PAGED = frozenset({"TIFF"})
+MAX_PAGES = 200
 EXIF_DATETIME_ORIGINAL = 36867
 EXIF_ORIENTATION = 274
 # Capture dates outside EXIF, e.g. in screenshots: XMP properties and PNG text chunks.
@@ -36,6 +43,8 @@ XMP_DATE = re.compile(
 PNG_DATE_KEYS = ("Creation Time", "creation_time", "CreationTime")
 
 register_heif_opener(thumbnails=False)
+# Pillow warns above its own, lower bomb limit; ours is checked explicitly.
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
 def validate(content: bytes) -> Identification | None:
@@ -47,16 +56,30 @@ def validate(content: bytes) -> Identification | None:
                 if format is None or format not in PHOTO_EXTENSIONS:
                     return rejected("unsupported_format", "Image format is not supported.")
                 if len(content) > MAX_FILE_BYTES:
-                    return rejected("file_size_limit", "Images exceed the 25 MiB limit.")
+                    return rejected(
+                        "file_size_limit", f"Images exceed the {MAX_FILE_BYTES // 2**20} MiB limit.",
+                    )
                 if image.width * image.height > MAX_IMAGE_PIXELS:
-                    return rejected("pixel_limit", "Image exceeds the 32 megapixel limit.")
+                    return rejected(
+                        "pixel_limit",
+                        f"Image exceeds the {MAX_IMAGE_PIXELS // 1_000_000} megapixel limit.",
+                    )
+                pages = page_count(image, format)
+                if pages > MAX_PAGES:
+                    return rejected("page_limit", f"Image exceeds the {MAX_PAGES}-page limit.")
                 image.verify()
                 with Image.open(io.BytesIO(content)) as decoded:
-                    decoded.load()
+                    for _page in frames(decoded, format):
+                        if decoded.width * decoded.height > MAX_IMAGE_PIXELS:
+                            return rejected(
+                                "pixel_limit",
+                                f"A page exceeds the {MAX_IMAGE_PIXELS // 1_000_000} megapixel limit.",
+                            )
+                        decoded.load()
                 mime_type = "image/heif" if format == "HEIF" else Image.MIME[format]
                 return recognized(
                     format.lower(), mime_type,
-                    "Primary image verified; other frames and extraction follow later.",
+                    f"All {pages} pages verified." if pages > 1 else "Primary image verified.",
                 )
     except UnidentifiedImageError:
         return None
@@ -66,10 +89,21 @@ def validate(content: bytes) -> Identification | None:
         return rejected("invalid_image", "Image structure is damaged or invalid.")
 
 
+def page_count(image: Image.Image, format: str) -> int:
+    return getattr(image, "n_frames", 1) if format in PAGED else 1
+
+
+def frames(image: Image.Image, format: str) -> Iterator[int]:
+    """Move to each page in turn and yield its number from 1; others have one page."""
+    for index in range(page_count(image, format)):
+        image.seek(index)
+        yield index + 1
+
+
 @contextmanager
 def open_image(content: bytes) -> Iterator[tuple[Image.Image, str]]:
     if len(content) > MAX_FILE_BYTES:
-        raise ValueError("Image exceeds the 25 MiB limit")
+        raise ValueError(f"Image exceeds the {MAX_FILE_BYTES // 2**20} MiB limit")
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         with Image.open(io.BytesIO(content)) as image:
@@ -77,7 +111,7 @@ def open_image(content: bytes) -> Iterator[tuple[Image.Image, str]]:
             if format is None or format not in PHOTO_EXTENSIONS:
                 raise ValueError("Unsupported image format")
             if image.width * image.height > MAX_IMAGE_PIXELS:
-                raise ValueError("Image exceeds the 32 megapixel limit")
+                raise ValueError(f"Image exceeds the {MAX_IMAGE_PIXELS // 1_000_000} megapixel limit")
             yield image, format
 
 
@@ -126,6 +160,28 @@ def metadata_date(image: Image.Image) -> tuple[str, datetime] | None:
     return None
 
 
+def gps_position(exif: Image.Exif) -> dict[str, float] | None:
+    """Latitude and longitude in degrees from EXIF GPS data; None if absent or invalid,
+    as with cameras that write empty or NaN coordinates."""
+    gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
+
+    def degrees(value: object, reference: object, negative: str) -> float | None:
+        try:
+            whole, minutes, seconds = (float(part) for part in value)  # type: ignore[union-attr]
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+        result = whole + minutes / 60 + seconds / 3600
+        if not math.isfinite(result):
+            return None
+        return -result if str(reference).strip("\x00 ").upper() == negative else result
+
+    latitude = degrees(gps.get(2), gps.get(1), "S")
+    longitude = degrees(gps.get(4), gps.get(3), "W")
+    if latitude is None or longitude is None or abs(latitude) > 90 or abs(longitude) > 180:
+        return None
+    return {"latitude": round(latitude, 5), "longitude": round(longitude, 5)}
+
+
 def technical(content: bytes) -> Technical:
     with open_image(content) as (image, format):
         metadata: dict[str, object] = {
@@ -140,6 +196,8 @@ def technical(content: bytes) -> Technical:
         orientation = exif.get(EXIF_ORIENTATION)
         if isinstance(orientation, int):
             metadata["orientation"] = orientation
+        if (position := gps_position(exif)) is not None:
+            metadata["gps"] = position
         captured = (
             exif.get(EXIF_DATETIME_ORIGINAL)
             or exif.get_ifd(ExifTags.IFD.Exif).get(EXIF_DATETIME_ORIGINAL)
@@ -156,11 +214,20 @@ def technical(content: bytes) -> Technical:
 
 
 def content(data: bytes) -> Extracted:
-    """The oriented first frame, for one vision call that reads and describes it."""
-    with open_image(data) as (image, _format):
-        with ImageOps.exif_transpose(image) as oriented:
-            jpeg = jpeg_preview(oriented, VISION_SIZE)
-    return Extracted(images=((1, jpeg),))
+    """Each oriented page for a vision call: the first frame, or every page of a TIFF.
+
+    Photos are described from the first page only.
+    """
+    images = []
+    with open_image(data) as (image, format):
+        if page_count(image, format) > MAX_PAGES:
+            raise ValueError(f"Image exceeds the {MAX_PAGES}-page limit")
+        for number in frames(image, format):
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise ValueError(f"A page exceeds the {MAX_IMAGE_PIXELS // 1_000_000} megapixel limit")
+            with ImageOps.exif_transpose(image) as oriented:
+                images.append((number, jpeg_preview(oriented, VISION_SIZE)))
+    return Extracted(images=tuple(images))
 
 
 FORMATS = tuple(

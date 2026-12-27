@@ -106,6 +106,14 @@ class FormatValidationTests(unittest.TestCase):
                 self.assertEqual(result.mime_type, "application/pdf")
         self.assertEqual(self.validate(b"%PDF-1.7\nbroken").error_code, "invalid_pdf")
 
+    def test_tiff_page_limit(self):
+        for count, code in [(200, None), (201, "page_limit")]:
+            with self.subTest(pages=count):
+                buffer = io.BytesIO()
+                pages = [Image.new("L", (2, 2)) for _ in range(count)]
+                pages[0].save(buffer, format="TIFF", save_all=True, append_images=pages[1:])
+                self.assertEqual(self.validate(buffer.getvalue()).error_code, code)
+
     def test_image_verification_and_limits(self):
         for format, mime_type in [("PNG", "image/png"), ("JPEG", "image/jpeg")]:
             with self.subTest(format=format):
@@ -146,7 +154,9 @@ class FormatValidationTests(unittest.TestCase):
             (b"", "empty_file"),
             (b"\n  ", "empty_document"),
             (b"\x00binary", "unsupported_format"),
-            (b"\xffinvalid", "unsupported_format"),
+            # Not UTF-8, and not Windows-1252 either: undefined bytes, control characters.
+            (b"\x81\x8dbinary", "unsupported_format"),
+            (b"\xff\x01\x02binary", "unsupported_format"),
             (b"{\\rtf1 text}", "unsupported_format"),
             (b"<?xml version='1.0'?><Invoice/>", "unsupported_format"),
         ]:

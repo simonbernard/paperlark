@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import ExifTags, Image
 from pypdf import PdfWriter
 
 from paperlark.pipeline.steps.technical import ExtractTechnicalData
@@ -26,6 +26,17 @@ class TechnicalExtractionTests(unittest.TestCase):
 
     def context(self, content, filename="document.txt"):
         return Technical(self.data_dir, content, filename)
+
+    def test_gps_position_is_read_in_degrees_and_invalid_ones_are_left_out(self):
+        for latitude, expected in [((43.0, 28.0, 1.764), {"latitude": -43.46716, "longitude": -11.88539}),
+                                   ((95.0, 0.0, 0.0), None)]:
+            with self.subTest(latitude=latitude):
+                exif = Image.Exif()
+                exif[ExifTags.IFD.GPSInfo] = {1: "S", 2: latitude, 3: "W", 4: (11.0, 53.0, 7.422)}
+                buffer = io.BytesIO()
+                Image.new("RGB", (8, 8)).save(buffer, format="JPEG", exif=exif)
+                metadata = self.context(buffer.getvalue(), "photo.jpg").extract().technical.metadata
+                self.assertEqual(metadata.get("gps"), expected)
 
     def test_oriented_image_metadata_and_bounded_preview_preserve_original(self):
         buffer = io.BytesIO()
@@ -111,6 +122,9 @@ class TechnicalExtractionTests(unittest.TestCase):
         for filename, text, encoding in [
             ("note.md", "# Grüße\r\nline\nlast\r", "utf-8"),
             ("note.txt", "Grüße\n", "utf-16"),
+            ("note.txt", "Grüße\n", "utf-16-le"),
+            ("note.txt", "Grüße\n", "utf-16-be"),
+            ("export.csv", "Empfänger;Betrag €\n", "cp1252"),
             ("rows.csv", "a,b\n1,2", "utf-8-sig"),
             ("page.html", "<html><script>alert(1)</script></html>", "utf-8"),
             ("settings.json", '{"value": true}', "utf-8"),

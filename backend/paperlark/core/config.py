@@ -17,6 +17,8 @@ class Settings(BaseModel):
     embedding_model: str = Field(default="qwen3-embedding:0.6b", min_length=1)
     # Enables the API without authentication; only for local development until auth exists.
     dev_api_enabled: bool = False
+    # The tenant the development API serves; created when the API starts.
+    dev_tenant: str = Field(default="default", pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     pipeline_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
 
     @classmethod
@@ -32,6 +34,7 @@ class Settings(BaseModel):
             "text_model": os.environ.get("TEXT_MODEL", "qwen3.5:9b"),
             "embedding_model": os.environ.get("EMBEDDING_MODEL", "qwen3-embedding:0.6b"),
             "dev_api_enabled": os.environ.get("DEV_API_ENABLED", "false"),
+            "dev_tenant": os.environ.get("DEV_TENANT", "default"),
             "pipeline_upload_max_bytes": os.environ.get(
                 "PIPELINE_UPLOAD_MAX_BYTES", str(50 * 1024 * 1024)
             ),

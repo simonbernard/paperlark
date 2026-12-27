@@ -43,10 +43,12 @@ class RegisterStep(Step[PlacementInput, Placement]):
                 """
                 SELECT u.folder_path, u.inbox, u.original_filename, u.created_at,
                        u.client_modified_at, u.target_document_id, u.document_id,
-                       a.proposed_filename, c.captured_at
+                       a.proposed_filename, c.captured_at, d.value_date AS document_date
                 FROM uploads AS u
                 JOIN contents AS c ON c.id = u.content_id
                 LEFT JOIN analyses AS a ON a.id = u.id
+                LEFT JOIN analysis_attributes AS d
+                    ON d.analysis_id = u.id AND d.key = 'document_date'
                 WHERE u.id = %s
                 """,
                 (context.upload.id,),
@@ -60,6 +62,7 @@ class RegisterStep(Step[PlacementInput, Placement]):
             target_document_id=row["target_document_id"],
             registered_document_id=row["document_id"],
             proposed_filename=row["proposed_filename"], captured_at=row["captured_at"],
+            document_date=row["document_date"],
         )
 
     def run(self, context: StepContext, input: PlacementInput) -> Placement:

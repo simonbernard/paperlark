@@ -5,6 +5,7 @@ import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from threading import Lock
+from typing import Any
 
 import pypdfium2 as pdfium
 from pypdf import PdfReader
@@ -97,10 +98,54 @@ def render_page(page: pdfium.PdfPage, size: int, max_scale: float) -> bytes:
         bitmap.close()
 
 
+def inherited(field: Any, key: str) -> Any:
+    """A form field attribute, from the widget or the fields above it."""
+    while field is not None:
+        if key in field:
+            return field[key]
+        field = field.get("/Parent")
+    return None
+
+
+def form_values(data: bytes) -> dict[int, list[str]]:
+    """Filled-in form fields per page index, as "label: value" lines.
+
+    Field values are not part of the page's text layer. Checked boxes show their
+    export value; empty fields and unchecked boxes are left out. A form that
+    cannot be read adds nothing; its text layer is still used.
+    """
+    values: dict[int, list[str]] = {}
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        for index, page in enumerate(reader.pages):
+            lines: list[str] = []
+            for annotation in page.get("/Annots") or []:
+                widget = annotation.get_object()
+                if widget.get("/Subtype") != "/Widget":
+                    continue
+                label = inherited(widget, "/TU") or inherited(widget, "/T")
+                value = inherited(widget, "/V")
+                if isinstance(value, list):
+                    value = ", ".join(str(item) for item in value)
+                value = str(value or "").strip()
+                if inherited(widget, "/FT") == "/Btn":
+                    value = "" if value in ("", "/Off") else value.lstrip("/")
+                line = f"{label}: {value}" if label else value
+                if value and line not in lines:
+                    lines.append(line)
+            if lines:
+                values[index] = lines
+    except (PdfReadError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return values
+
+
 def content(data: bytes) -> Extracted:
-    """Each page's text layer; pages without one are rendered for a vision model."""
+    """Each page's text layer with its filled-in form fields; pages without
+    a text layer are rendered for a vision model."""
     pages: list[Page] = []
     scanned: list[tuple[int, bytes]] = []
+    fields = form_values(data)
     with PDFIUM_LOCK, pdfium.PdfDocument(data) as document:
         if not 1 <= len(document) <= MAX_PDF_PAGES:
             raise ValueError("PDF page count is outside the supported limits")
@@ -113,6 +158,8 @@ def content(data: bytes) -> Extracted:
                 finally:
                     textpage.close()
                 if text.strip():
+                    if index in fields:
+                        text = text.rstrip() + "\n\n" + "\n".join(fields[index])
                     pages.append(Page(index + 1, text, "text_layer"))
                 else:
                     scanned.append((index + 1, render_page(page, VISION_SIZE, 4.0)))

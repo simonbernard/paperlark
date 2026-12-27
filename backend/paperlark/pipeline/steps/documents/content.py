@@ -16,6 +16,11 @@ from paperlark.pipeline.types import Page, StepFailed, StepRun
 class ContentSummary(Summary):
     page_count: int
     sources: dict[str, int]
+    # Pages the vision model read only up to its length limit.
+    cut_off: int | None = None
+
+
+CUT_OFF_NOTE = "[Reading stopped at the length limit; the page continues.]"
 
 
 def sources(pages: tuple[Page, ...]) -> dict[str, int]:
@@ -29,7 +34,7 @@ class ExtractContent(Step[Original, tuple[Page, ...]]):
     summary = ContentSummary
 
     def load(self, context: StepContext) -> Original:
-        return load_original(context.store, context.settings.data_dir, context.upload.id)
+        return load_original(context.store, context.data_dir, context.upload.id)
 
     def run(self, context: StepContext, input: Original) -> tuple[Page, ...]:
         format = formats.get(input.content.format)
@@ -48,13 +53,18 @@ class ExtractContent(Step[Original, tuple[Page, ...]]):
         model = context.settings.vision_model
         for number, jpeg in extracted.images:
             reading = vision.read_page(context.models, model, jpeg)
-            pages.append(Page(
-                number, reading.visible_text, "vision", reading.description.strip() or None, model,
-            ))
+            description = reading.description.strip()
+            if isinstance(reading, vision.CutOffReading):
+                # Tells the facts model, and anyone reading the page, that text is missing.
+                description = f"{description} {CUT_OFF_NOTE}".strip()
+            pages.append(Page(number, reading.visible_text, "vision", description or None, model))
         return tuple(sorted(pages, key=lambda page: page.page))
 
     def save(
         self, connection: Connection[Row], context: StepContext, output: tuple[Page, ...],
     ) -> StepRun:
         analysis.save_pages(connection, context.upload.id, "documents", output)
-        return self.succeeded(page_count=len(output), sources=sources(output))
+        cut_off = sum(bool(page.description and CUT_OFF_NOTE in page.description) for page in output)
+        return self.succeeded(
+            page_count=len(output), sources=sources(output), cut_off=cut_off or None,
+        )

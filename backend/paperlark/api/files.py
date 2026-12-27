@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, Request, Response
 
+from paperlark.api.access import data_dir
 from paperlark.pipeline.archive import read_original, read_preview
 from paperlark.pipeline.types import ContentRef
 
@@ -22,7 +23,7 @@ def preview_response(request: Request, content: ContentRef | None) -> Response:
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304)
     try:
-        data, mime_type = read_preview(request.app.state.settings.data_dir, content)
+        data, mime_type = read_preview(data_dir(request), content)
     except (OSError, ValueError):
         raise HTTPException(status_code=409, detail="Stored preview is unavailable") from None
     return Response(data, media_type=mime_type, headers={
@@ -32,7 +33,7 @@ def preview_response(request: Request, content: ContentRef | None) -> Response:
 
 def download_response(request: Request, content: ContentRef, filename: str) -> Response:
     try:
-        data = read_original(request.app.state.settings.data_dir, content)
+        data = read_original(data_dir(request), content)
     except (OSError, ValueError):
         raise HTTPException(status_code=409, detail="Stored original is unavailable") from None
     return Response(data, media_type="application/octet-stream", headers={

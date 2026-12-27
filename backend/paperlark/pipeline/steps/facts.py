@@ -20,6 +20,8 @@ from paperlark.pipeline.types import Library, StepRun
 class FactsSummary(Summary):
     model: str
     prompt_version: int
+    # Why the first answer was rejected; names fields only, never document content.
+    retried: str | None = None
 
 
 class FactsStep(Step[FactsInput, dict[str, Any]]):
@@ -29,7 +31,8 @@ class FactsStep(Step[FactsInput, dict[str, Any]]):
     prompt_version: ClassVar[int]
     answer: ClassVar[type[BaseModel]]
     render: ClassVar[Callable[[FactsInput], str]]
-    validate: ClassVar[Callable[[FactsInput, Any], dict[str, Any]]]
+    # Called with the input, the answer, and whether this is the lenient last attempt.
+    validate: ClassVar[Callable[..., dict[str, Any]]]
     failure = ("facts_extraction_failed", "Could not extract facts")
     detailed_errors = True
     summary = FactsSummary
@@ -43,7 +46,9 @@ class FactsStep(Step[FactsInput, dict[str, Any]]):
                 f"{prompt}\n\n## Previous answer rejected\n\n{exc}. "
                 "Answer again and follow all rules above."
             )
-            return self.validate(facts, models.generate_json(model, retry, self.answer))
+            # The last attempt: what can be repaired is, rather than losing all facts.
+            answer = self.validate(facts, models.generate_json(model, retry, self.answer), True)
+            return {**answer, "retried": str(exc)[:300]}
 
     def load(self, context: StepContext) -> FactsInput:
         with context.store.connection() as connection:
@@ -57,7 +62,9 @@ class FactsStep(Step[FactsInput, dict[str, Any]]):
     ) -> StepRun:
         model = context.settings.text_model
         save_facts(connection, context.upload.id, self.library, output, model, self.prompt_version)
-        return self.succeeded(model=model, prompt_version=self.prompt_version)
+        return self.succeeded(
+            model=model, prompt_version=self.prompt_version, retried=output.get("retried"),
+        )
 
     def view(self, connection: Connection[Row], upload_id: UUID) -> dict[str, Any]:
         return {"facts": load_facts(connection, upload_id)}

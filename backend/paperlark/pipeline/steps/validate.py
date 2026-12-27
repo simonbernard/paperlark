@@ -24,7 +24,7 @@ class IdentifyAndValidate(Step[bytes, Identification]):
 
     def load(self, context: StepContext) -> bytes:
         return read_upload(
-            context.store, context.incoming, context.settings.data_dir, context.upload,
+            context.store, context.incoming, context.data_dir, context.upload,
         )
 
     def run(self, context: StepContext, input: bytes) -> Identification:

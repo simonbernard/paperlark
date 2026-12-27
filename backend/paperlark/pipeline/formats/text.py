@@ -13,11 +13,36 @@ from paperlark.pipeline.types import Page
 TEXT_PREVIEW_CHARACTERS = 4000
 
 
+def utf16_without_bom(content: bytes) -> str | None:
+    """UTF-16 byte order told by its zero bytes: Latin text has one in every other byte."""
+    if len(content) < 2 or len(content) % 2:
+        return None
+    pairs = len(content) // 2
+    even, odd = content[0::2].count(0), content[1::2].count(0)
+    if odd >= pairs * 0.3 and even <= pairs * 0.05:
+        return "utf-16-le"
+    if even >= pairs * 0.3 and odd <= pairs * 0.05:
+        return "utf-16-be"
+    return None
+
+
 def decode(content: bytes) -> tuple[str, str]:
+    """The text and its encoding: a byte order mark, UTF-16 without mark, UTF-8, else Windows-1252.
+
+    Windows-1252 covers Latin-1 as well, as older exports (e.g. bank CSVs) use it.
+    Binary content still fails, through undefined bytes or later control characters.
+    """
     if content.startswith((b"\xff\xfe", b"\xfe\xff")):
         encoding = "utf-16"
+    elif content.startswith(b"\xef\xbb\xbf"):
+        encoding = "utf-8-sig"
+    elif (utf16 := utf16_without_bom(content)) is not None:
+        encoding = utf16
     else:
-        encoding = "utf-8-sig" if content.startswith(b"\xef\xbb\xbf") else "utf-8"
+        try:
+            return content.decode("utf-8"), "utf-8"
+        except UnicodeError:
+            encoding = "cp1252"
     return content.decode(encoding), encoding
 
 

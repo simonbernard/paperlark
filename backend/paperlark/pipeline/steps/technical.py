@@ -35,7 +35,7 @@ class ExtractTechnicalData(Step[Original, Extracted]):
     content_scoped = True
 
     def load(self, context: StepContext) -> Original:
-        return load_original(context.store, context.settings.data_dir, context.upload.id)
+        return load_original(context.store, context.data_dir, context.upload.id)
 
     def run(self, context: StepContext, input: Original) -> Extracted:
         format = formats.get(input.content.format)
@@ -49,7 +49,7 @@ class ExtractTechnicalData(Step[Original, Extracted]):
         except formats.PARSE_ERRORS:
             raise ValueError("Could not read technical metadata or generate the preview") from None
         path = write_preview(
-            context.settings.data_dir, input.content, technical.preview_extension, technical.preview,
+            context.data_dir, input.content, technical.preview_extension, technical.preview,
         )
         return Extracted(technical, path)
 

@@ -12,10 +12,11 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg_pool import ConnectionPool
 
 from paperlark.core.config import Settings
 from paperlark.core.models import ModelClient, OllamaClient
+from paperlark.db import tenancy
+from paperlark.db.tenancy import TenantPool
 from paperlark.jobs import fence as fencing
 from paperlark.jobs.fence import Fence
 from paperlark.pipeline.incoming import Incoming
@@ -31,12 +32,13 @@ SATISFIED = {"succeeded", "skipped"}
 
 class Runner:
     def __init__(
-        self, pool: ConnectionPool, settings: Settings, models: ModelClient | None = None,
+        self, pool: TenantPool, settings: Settings, models: ModelClient | None = None,
         pipelines: dict[Library, Pipeline] = PIPELINES,
     ) -> None:
         self.settings = settings
         self.store = PipelineStore(pool)
-        self.incoming = Incoming(settings.data_dir)
+        self.data_dir = tenancy.data_dir(settings.data_dir, pool.tenant_id)
+        self.incoming = Incoming(self.data_dir)
         self.models = models or OllamaClient(settings.model_url)
         self.pipelines = pipelines
 
@@ -57,7 +59,9 @@ class Runner:
         with self.incoming.lock(upload_id):
             upload = self.store.upload(row, self.incoming.source(upload_id))
             self.check_requirements(list(steps).index(name), list(steps), self.store.runs(upload_id))
-            context = StepContext(upload, self.settings, self.models, self.store, self.incoming)
+            context = StepContext(
+                upload, self.settings, self.models, self.store, self.incoming, self.data_dir,
+            )
             with self.content_lock(step, upload_id):
                 run = self.execute(step, context, fence, self.pipeline(row).filing)
             step.after_commit(context, run)
@@ -162,7 +166,7 @@ class Runner:
             return
         with self.store.connection() as connection:
             content = require_content(connection, upload_id)
-        folder = self.settings.data_dir / "archive" / content.sha256[:2]
+        folder = self.data_dir / "archive" / content.sha256[:2]
         with (folder / f".{content.sha256}.steps.lock").open("a") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             yield

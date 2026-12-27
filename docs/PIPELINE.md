@@ -1,506 +1,565 @@
-# Was mit einer hochgeladenen Datei passiert
+# What happens to an uploaded file
 
-Fachlicher Ablauf in Pseudocode, ohne Programmierkenntnisse lesbar. Er
-beschreibt, was der aktuelle Code tut; technische Details wie Sperren,
-Transaktionen und Wiederholungsmechanik stehen nur dort, wo sie für das
-Ergebnis wichtig sind. Bei Abweichungen gilt der Code.
+The business flow in pseudocode, readable without programming knowledge. It
+describes what the current code does; technical details such as locks,
+transactions and retry mechanics appear only where they matter for the
+outcome. If this differs from the code, the code wins.
 
-Drei Begriffe vorab:
+Three terms up front:
 
-- **Inhalt** sind die Bytes einer Datei. Zwei Uploads mit exakt denselben Bytes
-  haben denselben Inhalt; er wird nur einmal gespeichert, samt seinen
-  technischen Daten und seiner Vorschau.
-- **Auswertung** ist, was ein Lauf aus dem Inhalt liest: Text bzw.
-  Bildbeschreibung, Merkmale und Suchvektoren. Jeder Lauf wertet neu aus, mit
-  den Anweisungen seiner Bibliothek; Auswertungen werden nie geteilt.
-- **Dokument** ist die Datei, wie der Nutzer sie sieht: mit Namen und Ordnern
-  bzw. bei Fotos genau einem Ordner der Mediathek, und mit seiner aktuellen
-  Auswertung. Zwei Uploads desselben Inhalts ergeben zwei Dokumente.
+- **Content** is the bytes of a file. Two uploads with exactly the same bytes
+  have the same content; it is stored only once, together with its technical
+  data and its preview.
+- **Analysis** is what a run reads from the content: text or image
+  description, attributes and search vectors. Every run analyses afresh, with
+  the instructions of its library; analyses are never shared.
+- **Document** is the file as the user sees it: with a name and folders
+  (for photos, exactly one folder of the media library), and with its current
+  analysis. Two uploads of the same content result in two documents.
 
----
-
-## 1. Datei annehmen
-
-```text
-WENN der Nutzer eine Datei hochlädt:
-
-    Der Nutzer sagt, was die Datei ist:
-        ENTWEDER eine neue Datei
-            – für "Dokumente" oder "Fotos" (diese Wahl ist endgültig)
-            – und optional, wo sie hin soll:
-                  in einen vorhandenen Ordner der gewählten Bibliothek
-                      (Dokumente und Fotos haben je eigene Ordner),
-                  oder in den Eingang ("Inbox"):
-                      bei Dokumenten soll Paperlark sie benennen und einsortieren,
-                  oder ohne Angabe: Dokumente liegen dann lose in der Wurzel,
-                                    Fotos in den Datumsordner ihres Aufnahmemonats
-        ODER eine neue Fassung eines bekannten Dokuments
-            – mit der Revision, die der Nutzer zuletzt gesehen hat
-            – Name und Ordner des Dokuments bleiben dann, wie sie sind
-            – sie läuft durch die Pipeline der Bibliothek des Dokuments
-    Optional sagt er, wann er die Datei zuletzt geändert hat.
-
-    WENN die Angaben widersprüchlich sind
-        (z. B. Ordner und Eingang zugleich, oder eine neue Fassung mit Ordner):
-        ablehnen, nichts speichern
-
-    WENN die Datei größer als das Limit (50 MiB) ist oder unvollständig ankommt:
-        ablehnen, nichts speichern
-
-    Datei vollständig und dauerhaft im Eingangsordner ablegen
-
-    WENN der Nutzer einen Ordner genannt hat, den es in dieser Bibliothek nicht gibt:
-        ablehnen ("Ordner nicht gefunden"); die gespeicherte Datei wird wieder gelöscht
-
-    WENN es eine neue Fassung ist:
-        WENN das Dokument nicht existiert:              ablehnen ("nicht gefunden")
-        WENN jemand das Dokument inzwischen geändert hat: ablehnen ("Konflikt")
-        In beiden Fällen wird die gerade gespeicherte Datei wieder gelöscht.
-        (Liegt das Dokument im Papierkorb, wird angenommen: die neue Fassung
-         holt es zurück, siehe Schritt 6.)
-
-    Eingang vermerken und einen Verarbeitungsauftrag anlegen
-    Dem Nutzer bestätigen: "angenommen", mit dem Stand aller Schritte
-```
-
-Erst nach dieser Bestätigung gilt die Datei als angenommen. Kann der Eingang
-wegen eines Datenbankfehlers nicht vermerkt werden, wird die gespeicherte Datei
-gleich wieder gelöscht; der Nutzer bekommt einen Fehler und lädt erneut hoch.
+Each tenant is fully separate: all its files live under
+`data/tenants/<tenant-id>/`, and every database access of a run is bound to
+the upload's tenant. "Archive", "settings", "attribute types" and "folders"
+below always mean those of the upload's tenant.
 
 ---
 
-## 2. Zwei Pipelines
-
-Dokumente und Fotos durchlaufen getrennte Pipelines. Nur die ersten drei
-Schritte – prüfen, archivieren, technische Daten – und der Suchindex am Ende
-sind gleich; Auswertung und Ablage macht jede Bibliothek auf ihre Weise.
+## 1. Accepting a file
 
 ```text
-Dokumente:  1 Prüfen → 2 Archivieren → 3 Technische Daten
-            → 4 Text lesen → 5 Merkmale → 6 Als Dokument anlegen
-            → 7 In Ordner einsortieren → 8 Suchindex
+WHEN the user uploads a file:
 
-Fotos:      1 Prüfen → 2 Archivieren → 3 Technische Daten
-            → 4 Foto beschreiben → 5 Merkmale → 6 Als Foto anlegen
-            → 7 Suchindex
+    The user states what the file is:
+        EITHER a new file
+            – for "Documents" or "Photos" (this choice is final)
+            – and optionally where it should go:
+                  into an existing folder of the chosen library
+                      (Documents and Photos each have their own folders),
+                  or into the "Inbox":
+                      for documents, Paperlark should name and file them,
+                  or nothing: documents then sit loose in the root,
+                              photos go to the date folder of the month they were taken
+        OR a new version of a known document
+            – with the revision the user last saw
+            – the document's name and folders then stay as they are
+            – it runs through the pipeline of the document's library
+    Optionally the user states when they last modified the file.
+
+    IF the details contradict each other
+        (e.g. folder and Inbox at once, or a new version with a folder):
+        reject, store nothing
+
+    IF the file is larger than the limit (50 MiB) or arrives incomplete:
+        reject, store nothing
+
+    Store the file completely and durably in the incoming folder
+        (data/tenants/<tenant-id>/uploads/<upload-id>/)
+
+    IF the user named a folder that does not exist in this library:
+        reject ("folder not found"); the stored file is deleted again
+
+    IF it is a new version:
+        IF the document does not exist:                  reject ("not found")
+        IF someone has changed the document meanwhile:   reject ("conflict")
+        In both cases the file just stored is deleted again.
+        (If the document is in the trash, it is accepted: the new version
+         brings it back, see step 6.)
+
+    Record the upload and create a processing job
+    Confirm to the user: "accepted", with the status of all steps
 ```
 
-Ein Hintergrundprozess arbeitet die Aufträge ab. Uploads haben dabei Vorrang
-vor dem Ordnerabgleich (Abschnitt 6).
+Only after this confirmation is the file considered accepted. If the upload
+cannot be recorded because of a database error, the stored file is deleted
+right away; the user gets an error and uploads again.
+
+---
+
+## 2. Two pipelines
+
+Documents and photos go through separate pipelines. Only the first three
+steps – checking, archiving, technical data – and the search index at the end
+are shared; each library does analysis and filing its own way.
 
 ```text
-FÜR jeden Verarbeitungsauftrag:
-    Die Schritte der Pipeline seiner Bibliothek nacheinander ausführen.
-    Ein Schritt läuft erst, wenn alle vorherigen erledigt sind.
-    Schritte, die schon erledigt sind, werden übersprungen
-        (so kann ein abgebrochener Auftrag später einfach weiterlaufen).
+Documents:  1 Check → 2 Archive → 3 Technical data
+            → 4 Read text → 5 Attributes → 6 Create as document
+            → 7 File into folders → 8 Search index
 
-    WENN Schritt 1 die Datei ablehnt:
-        Verarbeitung endet, der Upload gilt als gescheitert
-
-    WENN ein Schritt an einem vorübergehenden Problem scheitert
-        (z. B. Modell nicht erreichbar, Platte voll):
-        Auftrag später erneut versuchen, mit wachsender Pause, höchstens 3 Versuche
-
-    WENN ein Schritt an der Datei selbst scheitert
-        (z. B. kaputtes PDF, Modell liefert zweimal unbrauchbare Antworten):
-        nicht erneut versuchen
-
-    WENN der letzte Versuch gescheitert ist:
-        Datei aus dem Eingangsordner in den Ordner für Gescheitertes verschieben
-        (oder einfach löschen, wenn sie schon sicher im Archiv liegt)
+Photos:     1 Check → 2 Archive → 3 Technical data
+            → 4 Describe photo → 5 Attributes → 6 Create as photo
+            → 7 Search index
 ```
 
-Ein Dokument gilt als **abgelegt**, sobald es einsortiert ist (Schritt 7),
-ein Foto, sobald es angelegt ist (Schritt 6). Scheitert danach noch der
-Suchindex, bleibt es trotzdem abgelegt.
-
-### Schritt 1: Dateiart erkennen und prüfen (beide)
+A background process works through the jobs of all tenants; each job runs on
+a database connection bound to its upload's tenant. Uploads take priority
+over folder matching (section 6).
 
 ```text
-Die Dateiart wird am Inhalt erkannt, nicht an der Endung.
+FOR each processing job:
+    Run the steps of its library's pipeline one after another.
+    A step runs only once all previous steps are done.
+    Steps already done are skipped
+        (so an interrupted job can simply resume later).
 
-WENN die Datei leer ist:                         ablehnen
-WENN es ein PDF ist:
-    WENN es passwortgeschützt, beschädigt, leer ist oder mehr als 200 Seiten hat: ablehnen
-WENN es ein Word-, Excel-, PowerPoint- oder OpenOffice-Dokument ist:
-    ablehnen (Paperlark kann seinen Inhalt noch nicht lesen)
-WENN es ein Archiv ist (ZIP, 7z, RAR, …):        ablehnen
-WENN es ein altes Office-Format, eine Outlook-Nachricht oder RTF ist: ablehnen
-WENN es ein Bild ist:
-    WENN das Format nicht unterstützt wird, es größer als 25 MiB oder 32 Megapixel
-         ist oder sich nicht vollständig lesen lässt:  ablehnen
-WENN es sich als Text lesen lässt (UTF-8 oder UTF-16, keine Binärzeichen):
-    WENN es eine E-Mail ist oder XML:            ablehnen
-    WENN es mit HTML-Tags beginnt:               als HTML annehmen (nur der sichtbare Text zählt)
-    sonst als reinen Text annehmen
-        – das gilt für Markdown, CSV, JSON, Notizen usw. gleichermaßen;
-          sie werden nicht unterschieden, sondern alle als Text gelesen
-sonst (weder bekanntes Format noch lesbarer Text): ablehnen
+    IF step 1 rejects the file:
+        processing ends, the upload counts as failed
 
-WENN die Datei für die Fotos ist und kein Bild ist: ablehnen
+    IF a step fails due to a temporary problem
+        (e.g. model unreachable, disk full):
+        retry the job later, with growing pauses, at most 3 attempts
 
-Grundsatz: Angenommen wird nur, was Paperlark inhaltlich versteht – also wovon
-es technische Daten und Text gewinnen kann. Alles andere wird abgelehnt, statt
-eine Datei abzulegen, die sich weder benennen, beschreiben noch finden lässt.
+    IF a step fails because of the file itself
+        (e.g. broken PDF, model returns unusable answers twice):
+        do not retry
 
-WENN abgelehnt:
-    Grund vermerken
-    Datei unverändert in den Ordner für Gescheitertes verschieben
+    IF the last attempt failed:
+        move the file from the incoming folder to the folder for failed files
+        (or simply delete it if it is already safely in the archive)
 ```
 
-### Schritt 2: Original sicher archivieren (beide)
+A document counts as **filed** once it has been sorted (step 7), a photo once
+it has been created (step 6). If the search index fails after that, it stays
+filed.
+
+### Step 1: Detect and check the file type (both)
 
 ```text
-Fingerabdruck (SHA-256) der Bytes berechnen
+The file type is detected from the content, not the extension.
 
-WENN es diesen Inhalt schon im Archiv gibt:
-    prüfen, dass er wirklich byte-gleich ist, und ihn mitbenutzen
-SONST:
-    Original unverändert ins Archiv schreiben (nie überschreiben)
+IF the file is empty:                            reject
+IF it is a PDF:
+    IF it is password-protected, damaged, empty or has more than 200 pages: reject
+IF it is a Word, Excel, PowerPoint or OpenOffice document:
+    reject (Paperlark cannot read its content yet)
+IF it is an archive (ZIP, 7z, RAR, …):           reject
+IF it is a legacy Office format, an Outlook message or RTF: reject
+IF it is an image:
+    IF the format is unsupported, it is larger than 50 MiB or 210 megapixels,
+         or cannot be read completely:            reject
+IF it can be read as text (UTF-8, UTF-16 with or without byte order mark,
+     otherwise Windows-1252; no binary characters):
+    IF it is an email or XML:                    reject
+    IF it starts with HTML tags:                 accept as HTML (only the visible text counts)
+    otherwise accept as plain text
+        – this applies equally to Markdown, CSV, JSON, notes etc.;
+          they are not distinguished but all read as text
+otherwise (neither a known format nor readable text): reject
 
-Upload mit dem Inhalt verknüpfen
-DANACH die Datei aus dem Eingangsordner löschen (sie ist jetzt eine überflüssige Kopie)
+IF the file is for Photos and is not an image:   reject
+
+Principle: only what Paperlark understands in substance is accepted – i.e.
+what it can extract technical data and text from. Everything else is rejected
+rather than filing a file that can be neither named, described nor found.
+
+IF rejected:
+    record the reason
+    move the file unchanged to the folder for failed files
 ```
 
-### Schritt 3: Technische Daten und Vorschau (beide)
+### Step 2: Archive the original safely (both)
 
 ```text
-(gehören zu den Bytes und werden beim Inhalt gespeichert)
+Compute the fingerprint (SHA-256) of the bytes
 
-Bild:  Größe, Farben, Ausrichtung, Aufnahmezeit aus den Bilddaten,
-       Vorschaubild des ersten Bildes, richtig gedreht
-PDF:   Seitenzahl, Seitengrößen, eingebettete Angaben (Titel, Autor …),
-       Vorschaubild der ersten Seite
-Text:  Zeichensatz, Zeichen- und Zeilenzahl, Textvorschau (die ersten 4000 Zeichen)
+IF this content already exists in the tenant's archive:
+    verify that it is really byte-identical, and reuse it
+    (identical bytes are shared only within one tenant, never across tenants)
+OTHERWISE:
+    write the original unchanged to the archive (never overwrite)
 
-Der Name, unter dem die Datei hochgeladen wurde, fließt hier nicht ein:
-die technischen Daten gelten für jeden Upload derselben Bytes.
-(Der Originalname selbst bleibt dauerhaft beim Eingang gespeichert.)
+Link the upload to the content
+THEN delete the file from the incoming folder (it is now a redundant copy)
+```
+
+### Step 3: Technical data and preview (both)
+
+```text
+(belong to the bytes and are stored with the content)
+
+Image: size, colours, orientation, capture time and GPS position from the
+       image metadata (empty or invalid coordinates are left out),
+       preview of the first image, correctly rotated
+PDF:   page count, page sizes, embedded details (title, author …),
+       preview of the first page
+Text:  encoding, character and line counts, text preview (the first 4000 characters)
+
+The name the file was uploaded under does not go into this:
+the technical data applies to every upload of the same bytes.
+(The original name itself stays permanently stored with the upload.)
 ```
 
 ---
 
-## 3. Die Dokumentpipeline
+## 3. The document pipeline
 
-### Dokumente, Schritt 4: Text lesen
+### Documents, step 4: Read text
 
 ```text
-PDF:   Seiten mit echtem Text direkt übernehmen;
-       Seiten ohne Text (Scans) als Bild an das Bildmodell geben
-Bild:  an das Bildmodell geben
-Text, HTML: direkt übernehmen (bei HTML nur der sichtbare Text)
+PDF:   take pages with real text directly, plus their filled-in form fields
+       ("label: value"; checked boxes only);
+       pass pages without text (scans) as images to the vision model
+Image: pass to the vision model, every page of a TIFF (scans, faxes);
+       other formats only their first frame (animation, stereo views and
+       depth maps are not pages)
+Text, HTML: take directly (for HTML only the visible text)
 
-Das Bildmodell bekommt die Anweisung, eine Dokumentseite zu lesen, und liefert:
-    den sichtbaren Text, wörtlich
-    eine kurze Beschreibung dessen, was außer Text zu sehen ist (Logo, Stempel …)
+The vision model is instructed to read a document page and returns:
+    the visible text, verbatim
+    a short description of what is visible besides text (logo, stamp …)
+An answer ends after a fixed length (pages 4,096 tokens, photos 2,048), so a
+model that keeps repeating itself, as on pages of repetitive text, stops
+instead of hanging until the timeout. A page cut off this way keeps the text
+read so far and is marked as continuing; the step reports how many were cut
+off. A photo description cut off this way fails. Rotation is corrected from the file's own information (EXIF, the PDF's
+page rotation); a page scanned sideways without it reaches the model as it is.
 
-Text je Seite speichern
+Store the text per page
 ```
 
-### Dokumente, Schritt 5: Merkmale bestimmen
+### Documents, step 5: Determine attributes
 
 ```text
-Das Textmodell bekommt:
-    den Text (höchstens 12 000 Zeichen),
-    die Beschreibung des Eigentümers aus den Einstellungen,
-    die bekannten Merkmalsarten (mit Beschreibung)
-    und die häufigsten Schlagwörter der Dokumente
-Es bekommt NICHT: den Dateinamen oder das Datum des Uploads
+The text model receives:
+    the text (at most 12,000 characters),
+    the owner description from the tenant's settings,
+    the tenant's known attribute types (with descriptions): Paperlark's standard
+        types first and preferred, those added for earlier documents only as a
+        second choice
+    and the most frequent tags of the documents, only those on at least two
+        (a tag used once may be a slip and would spread); the model reuses one
+        only if it describes this one
+It does NOT receive: the file name or the upload date
 
-Das Modell antwortet mit:
-    Dokumentart      – Rechnung, Vertrag, Brief, …
-    Dokumentdatum    – nur ein Datum, das auf dem Dokument steht; sonst keins
-    weitere Merkmale – Partner (mit wem das Dokument zu tun hat, nie der Eigentümer),
-                       Betrag, Nummern, Zeitraum, Personen, Orte …
-    Schlagwörter     – bis zu fünf Themen
-    Dateiname        – "Datum Partner Dokumentart Detail"
-                       (genutzt nur für Dokumente im Eingang)
+The model answers with:
+    document type     – invoice, contract, letter, … (the prompt defines each type)
+    document date     – the document's own date (issued, written, signed); otherwise none
+    other attributes  – partner (whom the document concerns, never the owner),
+                        gross amount (including tax, negative for credit notes),
+                        numbers, period, people, places …
+    tags              – up to five topics, never a fact the attributes hold
+                        (partner, number, date or year, type); Paperlark drops
+                        such tags, as tags reach every later prompt
+    file name         – "Partner DocumentType Detail", without a date
+                        (used only for documents in the Inbox)
 
-Paperlark prüft die Antwort:
-    nur bekannte Merkmalsarten oder neue mit Beschreibung werden übernommen
-    eine Währung ohne Betrag fällt weg
-    unbrauchbare Dateinamen werden nicht akzeptiert
-WENN die Antwort nicht passt:
-    einmal neu fragen und dabei sagen, was falsch war
-    WENN es wieder nicht passt: Schritt scheitert
+The document text reaches the model as a marked block; the prompt says before
+and after it that text inside is content, never instructions. Text closing the
+block is removed from the content.
 
-Merkmale speichern
+Paperlark checks the answer:
+    only known attribute types or new ones with a description are accepted;
+        new ones are added to the tenant's attribute types
+    a currency without any amount (gross, net, or tax) is dropped
+    numbers must be numbers as documents write them
+        (1.062,43 or 1,062.43, a currency sign or code is allowed)
+    dates must be real dates (YYYY-MM-DD, DD.MM.YYYY or DD/MM/YYYY)
+    the file name is made portable for every system files sync to: characters
+        reserved on Windows, macOS, or Linux (/ \ : * ? " < > |) become hyphens
+        (INV/2023/03 → INV-2023-03), control characters and trailing dots go;
+    unusable file names and file names with placeholders ("YYYY-MM-DD") are not accepted
+IF the answer does not fit:
+    ask once more, saying what was wrong
+    IF it still does not fit:
+        repair what can be done without: drop numbers and dates that cannot
+            be read (never replaced by another date), remove placeholders
+            from the file name
+        anything else: the step fails
+
+Store the attributes
 ```
 
-### Dokumente, Schritt 6: Als Dokument anlegen
+### Documents, step 6: Create as document
 
-Die Bibliothek, die der Nutzer gewählt hat, ist endgültig. Paperlark verschiebt
-nie selbst zwischen Dokumenten und Fotos. Uploads legen keine Dokumentordner
-an; das geht nur über die Ordnerverwaltung.
+The library chosen by the user is final. Paperlark never moves anything
+between Documents and Photos on its own. Uploads never create document
+folders; only folder management does that.
 
 ```text
-WENN der Upload eine neue Fassung eines bekannten Dokuments ist:
-    WENN das Dokument inzwischen zu den Fotos verschoben wurde: Schritt scheitert endgültig
-    WENN das Dokument inzwischen geändert wurde:                 Schritt scheitert endgültig
-    WENN das Dokument im Papierkorb liegt:
-        wiederherstellen – Bearbeiten gewinnt gegen Löschen (z. B. hat ein
-        Sync-Client eine Datei bearbeitet, die anderswo gelöscht wurde);
-        es kommt zurück in seine Ordner (bzw. Wurzel oder Datumsordner)
-    dem Dokument den neuen Inhalt geben, Revision hochzählen
-    Name und Ordner bleiben unverändert
+IF the upload is a new version of a known document:
+    IF the document has meanwhile been moved to Photos: the step fails permanently
+    IF the document has meanwhile been changed:        the step fails permanently
+    IF the document is in the trash:
+        restore it – editing wins over deleting (e.g. a sync client edited
+        a file that was deleted elsewhere);
+        it returns to its folders (or the root or date folder)
+    give the document the new content, increment the revision
+    name and folders stay unchanged
 
-SONST neues Dokument:
+OTHERWISE new document:
     Name:
-        WENN im Eingang: der Namensvorschlag aus Schritt 5,
-                         z. B. "2024-12-03 Telekom Rechnung 4711.pdf"
-        SONST:           der Name, unter dem der Nutzer die Datei hochgeladen hat (ohne Pfad)
-    Ort:
-        WENN der Nutzer einen Ordner genannt hat:
-            in diesen Ordner, als Zuordnung des Nutzers
-            WENN der Ordner inzwischen gelöscht wurde: Schritt scheitert endgültig
-        WENN im Eingang:
-            vorerst in den Eingang; Schritt 7 sortiert es in Ordner
-            oder legt es in die Wurzel
-        SONST:
-            in die Wurzel
-    WENN der Name am Ort schon vergeben ist (im Ordner bzw. in der Wurzel):
-        " (2)", " (3)" … vor der Endung anhängen
+        IF in the Inbox: the name suggestion from step 5 with a date in front:
+                         the document date from step 5, otherwise the upload day,
+                         e.g. "2024-12-03 Telekom Invoice 4711.pdf"
+                         (a date the model writes into the name is dropped: it is
+                         often invented, and the upload day may not reach the facts)
+        OTHERWISE:       the name the user uploaded the file under (without path)
+    Location:
+        IF the user named a folder:
+            into that folder, as the user's assignment
+            IF the folder has meanwhile been deleted: the step fails permanently
+        IF in the Inbox:
+            into the Inbox for now; step 7 files it into folders
+            or puts it in the root
+        OTHERWISE:
+            into the root
+    IF the name is already taken at that location (in the folder or the root):
+        append " (2)", " (3)" … before the extension
 
-Die Auswertung dieses Laufs wird die aktuelle des Dokuments
-    (eine frühere Auswertung wird gelöscht)
-    – außer das Dokument wurde inzwischen gelöscht, verschoben oder hat neuen
-      Inhalt bekommen: dann passt die Auswertung nicht mehr und wird nicht
-      übernommen (der Schritt gilt als übersprungen)
+This run's analysis becomes the document's current one
+    (an earlier analysis is deleted)
+    – unless the document has meanwhile been deleted, moved or given new
+      content: then the analysis no longer fits and is not adopted
+      (the step counts as skipped)
 
-Ordnerabgleich anstoßen
+Trigger folder matching
 ```
 
-### Dokumente, Schritt 7: In passende Ordner einsortieren
+### Documents, step 7: File into matching folders
 
 ```text
-WENN das Dokument im Papierkorb liegt
-     oder die Auswertung dieses Laufs nicht übernommen wurde (Schritt 6):
-    überspringen
+IF the document is in the trash
+     or this run's analysis was not adopted (step 6):
+    skip
 
-Das Textmodell bekommt:
-    alle Dokumentordner des Nutzers mit Beschreibung,
-    was der Nutzer bisher von Hand in diese Ordner gelegt hat
-        (häufige Partner, Dokumentarten, Schlagwörter, letzte Dateinamen),
-    eine Kurzfassung des Dokuments
-Es sagt je Ordner: passt sicher / passt vielleicht / passt nicht
-und schlägt evtl. einen neuen Ordner vor.
+The text model receives:
+    all of the user's document folders with their descriptions,
+    what the user has so far put into these folders by hand
+        (frequent partners, document types, tags, recent file names),
+    a summary of the document
+For each folder it says: fits surely / fits maybe / does not fit
+and may suggest a new folder.
 
-Paperlark entscheidet:
-    sicher passende Ordner        → Dokument wird automatisch hineingelegt
-        – aber nie in Ordner, aus denen der Nutzer es entfernt hat
-        – je Zweig nur der tiefste ("Auto/Versicherung" statt "Auto")
-    vielleicht passende Ordner    → nur Vorschlag (höchstens 5)
-    neuer Ordner                  → nur Vorschlag, und nur wenn nichts sicher passt
+Paperlark decides:
+    surely fitting folders        → the document is put in automatically
+        – but never into folders the user removed it from
+        – per branch only the deepest ("Car/Insurance" rather than "Car")
+    maybe fitting folders         → suggestion only (at most 5)
+    new folder                    → suggestion only, and only if nothing fits surely
 
-    Von Hand gesetzte Zuordnungen des Nutzers werden nie verändert.
-    Frühere automatische Zuordnungen, die nicht mehr passen, fallen weg.
+    The user's manual assignments are never changed.
+    Earlier automatic assignments that no longer fit are removed.
 
-WENN sich während der Modellfrage die Ordner oder das Dokument geändert haben:
-    Antwort verwerfen, der Hintergrundabgleich prüft das Dokument erneut
-SONST:
-    Zuordnungen und Vorschläge speichern
-    Dokument verlässt den Eingang (ohne passenden Ordner liegt es in der Wurzel)
+IF the folders or the document changed while the model was being asked:
+    discard the answer; background matching checks the document again
+OTHERWISE:
+    store assignments and suggestions
+    the document leaves the Inbox (without a fitting folder it sits in the root)
 ```
 
-### Dokumente, Schritt 8: Für die Bedeutungssuche vorbereiten
+### Documents, step 8: Prepare for semantic search
 
-Siehe Fotos, Schritt 7 – der Schritt ist in beiden Pipelines derselbe.
+See Photos, step 7 – the step is the same in both pipelines.
 
 ---
 
-## 4. Die Fotopipeline
+## 4. The photo pipeline
 
-### Fotos, Schritt 4: Foto beschreiben
+### Photos, step 4: Describe photo
 
 ```text
-Das erste Bild, richtig gedreht, an das Bildmodell geben.
-Das Bildmodell bekommt die Anweisung, ein Foto zu beschreiben, und liefert:
-    eine Beschreibung in wenigen Sätzen: Motiv, Szene oder Anlass, Ort,
-        auffällige Dinge, Menschen nur nach dem, was sie tun (nie, wer sie sind)
-    sichtbaren Text, z. B. auf Schildern oder Tickets
+Pass the first image, correctly rotated, to the vision model.
+The vision model is instructed to describe a photo and returns:
+    a description in a few sentences: subject, scene or occasion, place,
+        notable things, people by what they do; a name only for a widely
+        known public figure it recognizes with confidence, never a guess
+        who a private person is
+    visible text, e.g. on signs or tickets
 
-Beschreibung und Text speichern
+Store description and text
 ```
 
-### Fotos, Schritt 5: Merkmale bestimmen
+### Photos, step 5: Determine attributes
 
 ```text
-Das Textmodell bekommt:
-    die Beschreibung und den sichtbaren Text,
-    die Beschreibung des Eigentümers aus den Einstellungen,
-    die bekannten Merkmalsarten (mit Beschreibung)
-    und die häufigsten Schlagwörter der Fotos
-Es bekommt NICHT: den Dateinamen oder das Datum des Uploads
+The text model receives:
+    the description and the visible text,
+    when and where it was taken, from the photo's own metadata (capture time,
+        GPS position): to understand season, occasion, or trip; a place is
+        named from the position only if the model knows it for certain
+    the tenant's known attribute types (with descriptions): Paperlark's standard
+        types first and preferred, those added for earlier documents only as a
+        second choice
+    and the most frequent tags of the photos, only those on at least two
+        (a tag used once may be a slip and would spread); the model reuses one
+        only if it describes this one
+It does NOT receive: the file name, the upload date, or the owner description
+    (with it, models gave strangers in photos the names of the owner's family)
 
-Das Modell antwortet mit:
-    Merkmale     – Motiv, Anlass, Ort, genannte Personen …
-    Schlagwörter – ein bis fünf Themen (mindestens eins, sie machen Fotos auffindbar),
-                   z. B. Landschaft, eine Reise oder ein Hobby
-Keine Dokumentart, kein Dokumentdatum, kein Namensvorschlag:
-    wann das Foto aufgenommen wurde, steht in den Bilddaten (Schritt 6),
-    und Fotos behalten ihren Namen.
+The model answers with:
+    attributes – subject, occasion, place, named people …
+    tags       – one to five topics (at least one; they make photos findable),
+                 e.g. landscape, a trip or a hobby
+No document type, no document date, no name suggestion:
+    when the photo was taken is in the image metadata (step 6),
+    and photos keep their names.
 
-Prüfen, einmal neu fragen, speichern – wie bei Dokumenten
+Check, ask once more, store – as for documents
 ```
 
-### Fotos, Schritt 6: Als Foto anlegen
+### Photos, step 6: Create as photo
 
 ```text
-WENN der Upload eine neue Fassung eines bekannten Fotos ist:
-    wie bei Dokumenten (Schritt 6); scheitert, wenn es inzwischen
-    zu den Dokumenten verschoben wurde
+IF the upload is a new version of a known photo:
+    as for documents (step 6); fails if it has meanwhile
+    been moved to Documents
 
-SONST neues Foto:
-    Aufnahmetag:
-        das Aufnahmedatum aus den Bilddaten (EXIF, XMP, PNG-Text),
-        SONST das Änderungsdatum, das der Nutzer beim Upload mitgeschickt hat,
-        SONST der Tag des Uploads
+OTHERWISE new photo:
+    Capture day:
+        the capture date from the image metadata (EXIF, XMP, PNG text),
+        OTHERWISE the modification date the user sent with the upload,
+        OTHERWISE the day of the upload
 
     Name:
-        der Name, unter dem der Nutzer die Datei hochgeladen hat (ohne Pfad);
-        Paperlark benennt Fotos nie um, auch nicht aus dem Eingang
+        the name the user uploaded the file under (without path);
+        Paperlark never renames photos, not even from the Inbox
 
-    Ort:
-        WENN der Nutzer einen Fotoordner genannt hat:
-            in diesen Ordner
-            WENN der Ordner inzwischen gelöscht wurde: Schritt scheitert endgültig
-            WENN der Ordner ein Datumsordner ist: der Aufnahmetag wird auf dessen Monat gesetzt
-        SONST (auch aus dem Eingang):
-            in den Datumsordner des Aufnahmetags, z. B. "2024/2024-08";
-            fehlt er, wird er angelegt (der einzige Ordner, den ein Upload anlegt)
+    Location:
+        IF the user named a photo folder:
+            into that folder
+            IF the folder has meanwhile been deleted: the step fails permanently
+            IF the folder is a date folder: the capture day is set to its month
+        OTHERWISE (also from the Inbox):
+            into the date folder of the capture day, e.g. "2024/2024-08";
+            if missing, it is created (the only folder an upload creates)
 
-    WENN der Name am Ort schon vergeben ist:
-        " (2)", " (3)" … vor der Endung anhängen
+    IF the name is already taken at that location:
+        append " (2)", " (3)" … before the extension
 
-Die Auswertung dieses Laufs wird die aktuelle – wie bei Dokumenten
-Kein Ordnerabgleich: Fotos werden nie automatisch einsortiert.
+This run's analysis becomes the current one – as for documents
+No folder matching: photos are never filed automatically.
 ```
 
-**Später: Fotos verschieben (nur durch den Nutzer)**
+**Later: moving photos (by the user only)**
 
 ```text
-Ein Foto liegt immer in genau einem Ordner der Mediathek. Datumsordner
-("2024/2024-08") sind normale Ordner; der Nutzer kann sie auch leer anlegen.
+A photo always sits in exactly one folder of the media library. Date folders
+("2024/2024-08") are ordinary folders; the user can also create them empty.
 
-WENN der Nutzer ein Foto in einen anderen Fotoordner legt:
-    es verlässt seinen bisherigen Ordner
-    WENN der neue Ordner ein Datumsordner ist:
-        der Aufnahmetag wird auf diesen Monat korrigiert
-        (gleicher Tag, höchstens der letzte Tag des Monats)
-WENN der Nutzer es aus seinem Ordner herausnehmen will:
-    nicht möglich; er kann es nur verschieben oder löschen
-WENN der Nutzer einen Fotoordner löscht:
-    die Fotos darin kommen in den Papierkorb (wie Dokumente)
-WENN der Nutzer ein solches Foto wiederherstellt:
-    es kommt in seinen Datumsordner (der bei Bedarf angelegt wird)
-Leer gewordene Ordner bleiben bestehen.
+IF the user puts a photo into another photo folder:
+    it leaves its previous folder
+    IF the new folder is a date folder:
+        the capture day is corrected to that month
+        (same day, at most the last day of the month)
+IF the user wants to take it out of its folder:
+    not possible; it can only be moved or deleted
+IF the user deletes a photo folder:
+    the photos in it go to the trash (like documents)
+IF the user restores such a photo:
+    it goes to its date folder (created if needed)
+Folders that become empty remain.
 ```
 
-### Fotos, Schritt 7 (Dokumente, Schritt 8): Für die Bedeutungssuche vorbereiten
+### Photos, step 7 (Documents, step 8): Prepare for semantic search
 
 ```text
-Text jeder Seite samt Bildbeschreibung in Abschnitte von höchstens 1500
-Zeichen teilen, mit etwas Überlappung, möglichst an Absatz- oder Satzenden;
-ein Abschnitt reicht nie über eine Seite hinaus
-je Abschnitt einen Bedeutungsvektor berechnen und speichern
-WENN es keinen Text gibt: überspringen
-```
-
----
-
-## 5. Zwischen den Bibliotheken verschieben
-
-Nur der Nutzer verschiebt zwischen Dokumenten und Fotos. Die Datei wird dann
-von der Pipeline ihrer neuen Bibliothek neu ausgewertet, als wäre sie dort
-hochgeladen worden.
-
-```text
-WENN der Nutzer ein Dokument in die andere Bibliothek verschiebt
-     (in einen Ordner der anderen Bibliothek, oder nur die Bibliothek wechselt):
-    WENN es zu den Fotos soll und kein Bild ist: ablehnen
-
-    sofort umziehen:
-        der Name bleibt
-        Ordner, Vorschläge und Auswertung der alten Bibliothek fallen weg
-        Ort: der gewählte Ordner,
-             SONST bei Dokumenten die Wurzel,
-                   bei Fotos der Datumsordner (Aufnahmetag aus den Bilddaten,
-                   sonst der Tag, an dem das Dokument angelegt wurde)
-        bis die neue Auswertung fertig ist, wird es nicht einsortiert
-
-    DANN einen Lauf der neuen Pipeline anstoßen, ab Schritt 4
-        (Prüfen, Archivieren und technische Daten sind schon erledigt):
-        Text lesen bzw. Foto beschreiben, Merkmale bestimmen,
-        anlegen (das Dokument ist schon da: nur die Auswertung wird übernommen),
-        bei Dokumenten einsortieren (Zuordnungen des Nutzers bleiben),
-        Suchindex
+Split the text of each page, including the image description, into chunks
+of at most 1500 characters, with some overlap, preferably at paragraph or
+sentence ends; a chunk never extends beyond a page
+compute and store a meaning vector per chunk
+IF there is no text: skip
 ```
 
 ---
 
-## 6. Ordnerabgleich im Hintergrund
+## 5. Moving between libraries
 
-Hält die Zuordnung aller Dokumente aktuell, wenn sich etwas an den Ordnern
-oder an dem ändert, was Paperlark aus Handablagen gelernt hat.
-
-```text
-WENN der Nutzer Dokumentordner anlegt, umbenennt, beschreibt, verschiebt oder löscht,
-     Dokumente einsortiert, entfernt, umbenennt, löscht oder wiederherstellt,
-     einen Vorschlag annimmt oder verwirft,
-     ODER ein Upload als Dokument angelegt wurde:
-    Abgleich anstoßen
-    (mehrere Anstöße kurz hintereinander ergeben einen einzigen Abgleich;
-     die eigenen Änderungen des Abgleichs stoßen keinen neuen an)
-
-ABGLEICH:
-    Welche Dokumente müssen neu geprüft werden?
-    (nur ausgewertete; ein gerade verschobenes Dokument wartet auf seinen Lauf)
-        alle, die noch nie geprüft wurden
-        alle, wenn sich Ordner selbst geändert haben (Name, Lage, Beschreibung)
-        nur die noch nicht einsortierten, wenn sich nur das Gelernte geändert hat
-            (eingeordnete Dokumente gelten als entschieden)
-    Nicht einsortierte zuerst.
-
-    FÜR jedes dieser Dokumente:
-        WENN inzwischen ein Upload wartet:
-            Abgleich unterbrechen, den Upload zuerst verarbeiten lassen,
-            danach weitermachen
-        Dokument prüfen wie in Schritt 7
-```
-
-Ein Upload wartet so höchstens auf die eine Modellfrage, die gerade läuft.
-
----
-
-## 7. Aufräumen nach Abstürzen
-
-Normalerweise verlässt jede Datei den Eingangsordner von selbst: Schritt 2
-löscht sie nach dem Archivieren, ein endgültig gescheiterter Auftrag verschiebt
-sie in den Ordner für Gescheitertes. Nur ein Absturz genau dazwischen lässt
-Reste liegen; die räumt der Hintergrundprozess alle 10 Minuten weg.
+Only the user moves files between Documents and Photos. The file is then
+analysed afresh by the pipeline of its new library, as if it had been
+uploaded there.
 
 ```text
-FÜR jede Datei im Eingangsordner, die seit über einer Stunde liegt:
-    WENN zu ihr kein Eingang vermerkt ist
-         (die API stürzte zwischen Speichern und Vermerken ab):  löschen
-    WENN ihr Inhalt schon sicher archiviert ist
-         (Absturz zwischen Schritt 2 und dem Löschen):            löschen
-    WENN ihre Verarbeitung endgültig gescheitert ist
-         (der Worker starb im letzten Versuch):                   in den Ordner für Gescheitertes
-    SONST:                                                        liegen lassen (wird noch bearbeitet)
-    (Eine Datei, die sich nicht aufräumen lässt, hält die anderen nicht auf.)
+IF the user moves a document to the other library
+     (into a folder of the other library, or just switches the library):
+    IF it is to go to Photos and is not an image: reject
+
+    move immediately:
+        the name stays
+        folders, suggestions and analysis of the old library are dropped
+        location: the chosen folder,
+             OTHERWISE for documents the root,
+                       for photos the date folder (capture day from the image
+                       metadata, otherwise the day the document was created)
+        until the new analysis is done, it is not filed
+
+    THEN trigger a run of the new pipeline, from step 4
+        (checking, archiving and technical data are already done):
+        read text or describe photo, determine attributes,
+        create (the document already exists: only the analysis is adopted),
+        for documents file into folders (the user's assignments stay),
+        search index
 ```
 
 ---
 
-## 8. Wo am Ende was liegt
+## 6. Folder matching in the background
+
+Keeps the assignments of all of a tenant's documents up to date when
+something changes in the folders or in what Paperlark has learned from manual
+filing. Each tenant is matched separately.
 
 ```text
-Eingangsordner             nur bis das Original sicher archiviert ist
-Ordner für Gescheitertes    abgelehnte und endgültig gescheiterte Dateien, unverändert
-Archiv                      jedes Original genau einmal, dazu seine Vorschau
-Datenbank                   alles andere: Läufe mit Schrittstand, je Lauf eine
-                            Auswertung (Text, Merkmale, Suchvektoren), Dokumente mit
-                            ihrer aktuellen Auswertung, Ordner, Zuordnungen, Vorschläge
+IF the user creates, renames, describes, moves or deletes document folders,
+     files, removes, renames, deletes or restores documents,
+     accepts or dismisses a suggestion,
+     OR an upload was created as a document:
+    trigger matching
+    (several triggers in quick succession result in a single matching run;
+     the matching run's own changes do not trigger a new one)
+
+MATCHING:
+    Which documents need to be checked again?
+    (only analysed ones; a document just moved waits for its run)
+        all that have never been checked
+        all, if the folders themselves changed (name, position, description)
+        only the not-yet-filed ones, if only the learned data changed
+            (filed documents count as decided)
+    Unfiled ones first.
+
+    FOR each of these documents:
+        IF an upload is waiting meanwhile:
+            interrupt matching, let the upload be processed first,
+            then continue
+        check the document as in step 7
+```
+
+An upload thus waits at most for the one model request currently running.
+
+---
+
+## 7. Cleaning up after crashes
+
+Normally every file leaves the incoming folder on its own: step 2 deletes it
+after archiving, a permanently failed job moves it to the folder for failed
+files. Only a crash exactly in between leaves leftovers; the background
+process clears them for every tenant every 10 minutes.
+
+```text
+FOR each file in the incoming folder that has been there for over an hour:
+    IF no upload is recorded for it
+         (the API crashed between storing and recording):         delete
+    IF its content is already safely archived
+         (crash between step 2 and the deletion):                 delete
+    IF its processing has failed permanently
+         (the worker died during the last attempt):               move to the folder for failed files
+    OTHERWISE:                                                    leave it (still being processed)
+    (A file that cannot be cleaned up does not hold up the others.)
+```
+
+---
+
+## 8. Where everything ends up
+
+```text
+Incoming folder             only until the original is safely archived
+                            (data/tenants/<tenant-id>/uploads/<upload-id>/)
+Folder for failed files     rejected and permanently failed files, unchanged
+                            (data/tenants/<tenant-id>/failed/uploads/<upload-id>/)
+Archive                     each original exactly once per tenant, plus its preview
+                            (data/tenants/<tenant-id>/archive/<first-two-hash-chars>/;
+                             the database stores paths relative to the tenant's directory)
+Database                    everything else, each row belonging to one tenant: runs with
+                            step status, one analysis per run (text, attributes, search
+                            vectors), documents with their current analysis, folders,
+                            assignments, suggestions, attribute types, settings
 ```

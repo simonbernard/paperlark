@@ -13,15 +13,15 @@ from uuid import UUID
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
-from psycopg_pool import ConnectionPool
 
+from paperlark.db.tenancy import TenantPool
 from paperlark.pipeline.types import ContentRef, StepRun, Upload, UploadNotFound, UploadTarget
 
 Row = dict[str, Any]
 
 
 class PipelineStore:
-    def __init__(self, pool: ConnectionPool) -> None:
+    def __init__(self, pool: TenantPool) -> None:
         self.pool = pool
 
     @contextmanager

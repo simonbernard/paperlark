@@ -1,1 +1,1 @@
-"""Paperlark: KI-gestütztes Dokumenten- und Fotoarchiv."""
+"""Paperlark: AI-assisted document and photo archive."""

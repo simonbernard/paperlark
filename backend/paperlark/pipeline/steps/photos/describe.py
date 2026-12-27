@@ -22,7 +22,7 @@ class DescribePhoto(Step[Original, Page]):
     summary = DescriptionSummary
 
     def load(self, context: StepContext) -> Original:
-        return load_original(context.store, context.settings.data_dir, context.upload.id)
+        return load_original(context.store, context.data_dir, context.upload.id)
 
     def run(self, context: StepContext, input: Original) -> Page:
         format = formats.get(input.content.format)

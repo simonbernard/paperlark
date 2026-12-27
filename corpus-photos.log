@@ -1,0 +1,220 @@
+Using the native Ollama on this machine
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /repo/backend
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0
+collected 270 items / 222 deselected / 48 selected
+
+tests/test_corpus.py 
+P01_echt_iphone_exif_gps.jpg  ok  22.5 s  P01_echt_iphone_exif_gps.jpg
+.
+P02_echt_iphone.heic  ok  22.1 s  P02_echt_iphone.heic
+.
+P03_IMG-20240716-WA0001.jpg  ok  13.3 s  P03_IMG-20240716-WA0001.jpg
+.
+P04_screenshot_datum_png_text.png  FAILED  20.5 s  P04_screenshot_datum_png_text.png
+    forbidden: expected 'no Musterstadt', found 'train journey Musterstadt to Examplehausen RE 5 Musterstadt, Beispielhausen fictional train timetable screenshot 2024-01-01 2024-12-31 Fahrplan fiktiv Reisen Zu'
+    facts: {"event": "train journey Musterstadt to Examplehausen", "item_id": "RE 5", "location": "Musterstadt, Beispielhausen", "subject": "fictional train timetable screenshot", "valid_from": "2024-01-01", "valid_until": "2024-12-31"}
+    tags: Fahrplan, fiktiv, Reisen, Zug
+F
+P04_screenshot_datum_xmp.png  ok  23.6 s  P04_screenshot_datum_xmp.png
+.
+P05_screenshot_ohne_datum.png  ok  18.4 s  P05_screenshot_ohne_datum.png
+.
+P06_altes_foto_nur_scandatum.jpg  ok  7.7 s  P06_altes_foto_nur_scandatum.jpg
+.
+P06_altes_foto_ohne_exif.jpg  ok  5.4 s  P06_altes_foto_ohne_exif.jpg
+.
+P07_kamera_uhr_2000.jpg  ok  7.0 s  P07_kamera_uhr_2000.jpg
+.
+P08_exif_nullen.jpg  ok  7.6 s  P08_exif_nullen.jpg
+.
+P09_echt_nur_datetime.jpg  ok  18.9 s  P09_echt_nur_datetime.jpg
+.
+P09_nur_xmp_bearbeitet.jpg  ok  9.1 s  P09_nur_xmp_bearbeitet.jpg
+.
+P10_echt_offset_plus3.jpg  ok  19.9 s  P10_echt_offset_plus3.jpg
+.
+P10_monatsgrenze_plus9.jpg  ok  5.3 s  P10_monatsgrenze_plus9.jpg
+.
+P11_echt_gps_ohne_ort.jpg  ok  6.6 s  P11_echt_gps_ohne_ort.jpg
+.
+P12_echt_orientierung_6.jpg  ok  6.2 s  P12_echt_orientierung_6.jpg
+.
+P12_echt_orientierung_8.jpg  ok  6.2 s  P12_echt_orientierung_8.jpg
+.
+P13_echt_orientierung_2.jpg  ok  15.5 s  P13_echt_orientierung_2.jpg
+.
+P13_echt_orientierung_5.jpg  ok  6.3 s  P13_echt_orientierung_5.jpg
+.
+P14_panorama_7zu1.jpg  ok  9.4 s  P14_panorama_7zu1.jpg
+.
+P15_48mp.jpg  ok  22.2 s  P15_48mp.jpg
+.
+P15_ueber_25_mib.jpg  ok  21.3 s  P15_ueber_25_mib.jpg
+.
+P16_echt_3d.mpo  ok  5.8 s  P16_echt_3d.mpo
+.
+P16_echt_animiert.gif  ok  3.0 s  P16_echt_animiert.gif
+.
+P16_echt_denali.webp  ok  7.3 s  P16_echt_denali.webp
+.
+P16_foto.bmp  ok  10.1 s  P16_foto.bmp
+.
+P17_foto_16bit_aus_raw.tif  ok  17.0 s  P17_foto_16bit_aus_raw.tif
+.
+P18_gruppe_mehrere_personen.jpg  ok  8.2 s  P18_gruppe_mehrere_personen.jpg
+.
+P19_echt_katze.png  ok  6.1 s  P19_echt_katze.png
+.
+P19_echt_katze_leeres_gps.jpg  ok  24.2 s  P19_echt_katze_leeres_gps.jpg
+.
+P20_echt_leuchtturm.jpg  ok  23.6 s  P20_echt_leuchtturm.jpg
+.
+P21_brief_auf_tisch.jpg  FAILED  30.0 s  P21_brief_auf_tisch.jpg
+    forbidden: expected 'no Mustermann', found '1 Öffnungszeitenänderung Musterstadt Bürgeramt Musterstadt Max Mustermann 2026-03-01 Arbeit Büro fiktiv P21_brief_auf_tisch.jpg'
+    forbidden: expected 'no Musterstadt', found '1 Öffnungszeitenänderung Musterstadt Bürgeramt Musterstadt Max Mustermann 2026-03-01 Arbeit Büro fiktiv P21_brief_auf_tisch.jpg'
+    facts: {"document_number": "1", "event": "Öffnungszeitenänderung", "location": "Musterstadt", "partner": "Bürgeramt Musterstadt", "person": "Max Mustermann", "valid_from": "2026-03-01"}
+    tags: Arbeit, Büro, fiktiv
+F
+P21_echt_kaffee.png  ok  5.8 s  P21_echt_kaffee.png
+.
+P21_whiteboard.jpg  ok  22.6 s  P21_whiteboard.jpg
+.
+P22_echt_japanische_schilder.jpg  ok  24.1 s  P22_echt_japanische_schilder.jpg
+.
+P22_echt_text_shirt_tafel.jpg  ok  14.8 s  P22_echt_text_shirt_tafel.jpg
+.
+P23_echt_dunkel.jpg  ok  22.0 s  P23_echt_dunkel.jpg
+.
+P23_fast_schwarz.jpg  ok  21.8 s  P23_fast_schwarz.jpg
+.
+P23_unscharf.jpg  ok  25.2 s  P23_unscharf.jpg
+.
+P24_echt_ausflug_1.jpg  ok  8.9 s  P24_echt_ausflug_1.jpg
+.
+P24_echt_ausflug_2.jpg  ok  7.3 s  P24_echt_ausflug_2.jpg
+.
+P24_echt_ausflug_3.jpg  ok  8.1 s  P24_echt_ausflug_3.jpg
+.
+P24_echt_ausflug_4.jpg  ok  7.8 s  P24_echt_ausflug_4.jpg
+.
+P24_echt_ausflug_5.jpg  ok  9.0 s  P24_echt_ausflug_5.jpg
+.
+P25_echt_fast_gleich_a.jpg  ok  20.4 s  P25_echt_fast_gleich_a.jpg
+.
+P25_echt_fast_gleich_b.jpg  ok  19.7 s  P25_echt_fast_gleich_b.jpg
+.F.    [100%]
+
+=================================== FAILURES ===================================
+________________ test_photo[P04_screenshot_datum_png_text.png] _________________
+
+corpus = <test_corpus.Corpus object at 0xffffadc90b30>
+name = 'P04_screenshot_datum_png_text.png'
+capsys = <_pytest.capture.CaptureFixture object at 0xffffa70bf5f0>
+
+    @pytest.mark.parametrize("name", present(PHOTOS, "photos"))
+    def test_photo(corpus, name, capsys):
+>       check(corpus, name, capsys)
+
+tests/test_corpus.py:380: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+corpus = <test_corpus.Corpus object at 0xffffadc90b30>
+name = 'P04_screenshot_datum_png_text.png'
+capsys = <_pytest.capture.CaptureFixture object at 0xffffa70bf5f0>
+
+    def check(corpus: Corpus, name: str, capsys: pytest.CaptureFixture[str]) -> None:
+        expect = EXPECTATIONS[name]
+        result = corpus.result(name)
+        checks = compare(corpus, expect, result)
+        entry = {
+            "tests": expect.tests, "seconds": result.seconds, "state": result.state,
+            "filename": result.filename, "known_gap": expect.known_gap, "retried": result.retried,
+            "facts": {key: item["value"] for key, item in result.attributes.items()},
+            "tags": result.tags, "checks": checks.items,
+        }
+        save(corpus, name, entry)
+        # Right away, not only in pytest's summary at the end of a run of hours.
+        with capsys.disabled():
+            print("\n" + show(name, entry), flush=True)
+        if checks.failures and expect.known_gap:
+            pytest.xfail(f"{expect.known_gap}: " + "; ".join(checks.failures))
+>       assert not checks.failures, f"{expect.tests}\n" + "\n".join(checks.failures)
+E       AssertionError: P4 screenshot dated in a PNG text chunk
+E         forbidden: expected 'no Musterstadt', found 'train journey Musterstadt to Examplehausen\nRE 5\nMusterstadt, Beispielhausen\nfictional train timetable screenshot\n2024-01-01\n2024-12-31\nFahrplan\nfiktiv\nReisen\nZug\nP04_screenshot_datum_png_text.png'
+E       assert not ["forbidden: expected 'no Musterstadt', found 'train journey Musterstadt to Examplehausen\\nRE 5\\nMusterstadt, Beispi...imetable screenshot\\n2024-01-01\\n2024-12-31\\nFahrplan\\nfiktiv\\nReisen\\nZug\\nP04_screenshot_datum_png_text.png'"]
+E        +  where ["forbidden: expected 'no Musterstadt', found 'train journey Musterstadt to Examplehausen\\nRE 5\\nMusterstadt, Beispi...imetable screenshot\\n2024-01-01\\n2024-12-31\\nFahrplan\\nfiktiv\\nReisen\\nZug\\nP04_screenshot_datum_png_text.png'"] = <test_corpus.Checks object at 0xffffa70bfaa0>.failures
+
+tests/test_corpus.py:370: AssertionError
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:64 Using selector: EpollSelector
+_____________________ test_photo[P21_brief_auf_tisch.jpg] ______________________
+
+corpus = <test_corpus.Corpus object at 0xffffadc90b30>
+name = 'P21_brief_auf_tisch.jpg'
+capsys = <_pytest.capture.CaptureFixture object at 0xffffa6bb17f0>
+
+    @pytest.mark.parametrize("name", present(PHOTOS, "photos"))
+    def test_photo(corpus, name, capsys):
+>       check(corpus, name, capsys)
+
+tests/test_corpus.py:380: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+corpus = <test_corpus.Corpus object at 0xffffadc90b30>
+name = 'P21_brief_auf_tisch.jpg'
+capsys = <_pytest.capture.CaptureFixture object at 0xffffa6bb17f0>
+
+    def check(corpus: Corpus, name: str, capsys: pytest.CaptureFixture[str]) -> None:
+        expect = EXPECTATIONS[name]
+        result = corpus.result(name)
+        checks = compare(corpus, expect, result)
+        entry = {
+            "tests": expect.tests, "seconds": result.seconds, "state": result.state,
+            "filename": result.filename, "known_gap": expect.known_gap, "retried": result.retried,
+            "facts": {key: item["value"] for key, item in result.attributes.items()},
+            "tags": result.tags, "checks": checks.items,
+        }
+        save(corpus, name, entry)
+        # Right away, not only in pytest's summary at the end of a run of hours.
+        with capsys.disabled():
+            print("\n" + show(name, entry), flush=True)
+        if checks.failures and expect.known_gap:
+            pytest.xfail(f"{expect.known_gap}: " + "; ".join(checks.failures))
+>       assert not checks.failures, f"{expect.tests}\n" + "\n".join(checks.failures)
+E       AssertionError: P21 photo of a letter on a table, uploaded as a photo
+E         forbidden: expected 'no Mustermann', found '1\nÖffnungszeitenänderung\nMusterstadt\nBürgeramt Musterstadt\nMax Mustermann\n2026-03-01\nArbeit\nBüro\nfiktiv\nP21_brief_auf_tisch.jpg'
+E         forbidden: expected 'no Musterstadt', found '1\nÖffnungszeitenänderung\nMusterstadt\nBürgeramt Musterstadt\nMax Mustermann\n2026-03-01\nArbeit\nBüro\nfiktiv\nP21_brief_auf_tisch.jpg'
+E       assert not ["forbidden: expected 'no Mustermann', found '1\\nÖffnungszeitenänderung\\nMusterstadt\\nBürgeramt Musterstadt\\nMax M...Musterstadt\\nBürgeramt Musterstadt\\nMax Mustermann\\n2026-03-01\\nArbeit\\nBüro\\nfiktiv\\nP21_brief_auf_tisch.jpg'"]
+E        +  where ["forbidden: expected 'no Mustermann', found '1\\nÖffnungszeitenänderung\\nMusterstadt\\nBürgeramt Musterstadt\\nMax M...Musterstadt\\nBürgeramt Musterstadt\\nMax Mustermann\\n2026-03-01\\nArbeit\\nBüro\\nfiktiv\\nP21_brief_auf_tisch.jpg'"] = <test_corpus.Checks object at 0xffffa6bb2c90>.failures
+
+tests/test_corpus.py:370: AssertionError
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:64 Using selector: EpollSelector
+_________________________ test_photo_trip_shares_a_tag _________________________
+
+corpus = <test_corpus.Corpus object at 0xffffadc90b30>
+
+    def test_photo_trip_shares_a_tag(corpus):
+        tags = [{compact(tag) for tag in corpus.result(name).tags} for name in SERIES]
+>       assert set.intersection(*tags), tags
+E       AssertionError: [{'freizeit', 'herbst', 'landschaft', 'natur', 'wald'}, {'landschaft', 'natur', 'stadt'}, {'freizeit', 'reisen', 'stadt'}, {'landschaft', 'reisen', 'stadt'}, {'historie', 'landschaft', 'reisen', 'stadt'}]
+E       assert set()
+E        +  where set() = <method 'intersection' of 'set' objects>(*[{'freizeit', 'herbst', 'landschaft', 'natur', 'wald'}, {'landschaft', 'natur', 'stadt'}, {'freizeit', 'reisen', 'stadt'}, {'landschaft', 'reisen', 'stadt'}, {'historie', 'landschaft', 'reisen', 'stadt'}])
+E        +    where <method 'intersection' of 'set' objects> = set.intersection
+
+tests/test_corpus.py:385: AssertionError
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /usr/local/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_corpus.py::test_photo[P04_screenshot_datum_png_text.png] - ...
+FAILED tests/test_corpus.py::test_photo[P21_brief_auf_tisch.jpg] - AssertionE...
+FAILED tests/test_corpus.py::test_photo_trip_shares_a_tag - AssertionError: [...
+===== 3 failed, 45 passed, 222 deselected, 1 warning in 650.46s (0:10:50) ======

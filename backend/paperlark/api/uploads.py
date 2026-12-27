@@ -11,7 +11,7 @@ from psycopg_pool import PoolTimeout
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from paperlark.api.access import RequestHeader, require_dev_api
+from paperlark.api.access import RequestHeader, require_dev_api, tenant_pool
 from paperlark.api.files import preview_response
 from paperlark.jobs.fence import StaleRun
 from paperlark.jobs.kinds import PROCESS_UPLOAD, UPLOAD_PRIORITY
@@ -32,7 +32,7 @@ DATABASE_ERRORS = (Error, PoolTimeout)
 
 def runner(request: Request) -> Runner:
     state = request.app.state
-    return Runner(state.pool, state.settings, getattr(state, "models", None))
+    return Runner(tenant_pool(request), state.settings, getattr(state, "models", None))
 
 
 def database_unavailable(message: str, *args: object) -> HTTPException:
@@ -90,7 +90,7 @@ async def upload(
     )
     expected_size = content_length(request, settings.pipeline_upload_max_bytes)
     pipeline = runner(request)
-    queue = JobQueue(request.app.state.pool, settings.worker_lease_seconds, settings.worker_max_attempts)
+    queue = JobQueue(pipeline.store.pool, settings.worker_lease_seconds, settings.worker_max_attempts)
 
     def enqueue(connection: Connection, upload: Upload) -> None:
         queue.enqueue(

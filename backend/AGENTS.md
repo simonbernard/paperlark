@@ -1,96 +1,103 @@
-# Backend-Regeln
+# Backend rules
 
-- API und Worker sind getrennte Prozesse im selben Python-Paket und Image.
-- HTTP-Router und Job-Handler bleiben schlank; gemeinsame Fachlogik gehört weder
-  in den Router noch in die Worker-Schleife.
-- Konfiguration kommt aus Umgebungsvariablen und wird zentral validiert. Keine
-  Zugangsdaten, Dokumentinhalte oder Modell-Prompts protokollieren.
-- Datenbankänderungen erfolgen über Alembic. Die API führt Migrationen beim
-  Start vor der Annahme von Anfragen aus; der Worker wartet auf das aktuelle
-  Schema. Bis zur ersten Auslieferung gibt es nur
-  `migrations/versions/0001_initial.py`: Schemaänderungen gehen direkt
-  dorthin, lokale Daten werden mit `scripts/reset_dev.py` zurückgesetzt, und
-  Code für alte Daten oder ältere Worker entfällt. Ab der ersten Auslieferung
-  gelten versionierte, rückwärtskompatible Migrationen.
-- PostgreSQL ist die Job-Queue. Jobs atomar mit `FOR UPDATE SKIP LOCKED`
-  reservieren; Reservierungen müssen ablaufen und erneuert werden können.
-- Jobs können mehrfach ausgeführt werden. Handler und ihre externen
-  Seiteneffekte müssen idempotent sein; abgelaufene Worker dürfen keine
-  Ergebnisse oder Fehler mehr als aktuelle Arbeit abschließen.
-- Originale und abgeleitete Dateien liegen gemeinsam unter
-  `data/archive/<erste-zwei-Hashzeichen>/`. Die Datenbank ist maßgeblich; die
-  neue Pipeline schreibt keine JSON-Sidecars.
-- Was sich allein aus den Bytes ableitet (technische Daten, Text, Suchindex,
-  Embeddings), hängt an `contents` und wird je Hash nur einmal erzeugt;
-  Dateiname, Bibliothek und Nutzerentscheidungen gehören zu `documents`,
-  Ordnerzugehörigkeiten zu `memberships`. Der Abgleich ändert nur
-  automatische Mitgliedschaften; manuelle und abgelehnte setzt allein der
-  Nutzer. Bibliotheksregeln liegen in `paperlark/library/`, nicht in API oder
-  Stufen; dazu gehört, wohin ein Upload kommt und wie er heißt
-  (`library/placement.py`). `library/` importiert nichts aus `pipeline/` oder
-  `jobs/`.
-- Was am Inhalt hängt, darf nur von den Bytes abhängen: Dateiname, Datum oder
-  Ziel eines Uploads fließen nicht in technische Daten, Text oder Fakten. Was
-  davon abhängt, entscheidet die Registrierung je Upload. Bytegleiche Uploads erhalten eigene `uploads`-Zeilen, ohne das
-  Original erneut zu speichern.
-- Jede Transaktion, die Ordner, Dokumente oder Mitgliedschaften ändert, ruft
-  zuerst `library.changes.lock()` auf und protokolliert über
-  `changes.record()`; so bleibt der Änderungsfeed lückenlos. Sperrreihenfolge überall:
-  Bibliothekssperre, dann Job-Fence (Stufen nehmen ihre Sperren in
-  `Step.lock`, vor dem Fence des Runners).
-- Nutzerentscheidungen sind Mitgliedschaften (`manual`, `rejected`), die
-  Bibliothek eines Dokuments und verworfene neue Ordnerpfade. Paperlark
-  wechselt die Bibliothek nie selbst; nur der Nutzer verschiebt zwischen
-  Dokumenten und Fotos (`pipeline/moves.py`), dann wertet die Pipeline der
-  neuen Bibliothek die Datei neu aus. Ordner gehören zu einer Bibliothek; ein Foto hat genau
-  eine (manuelle) Mitgliedschaft in einem Fotoordner, ohne Wahl im
-  Datumsordner `JJJJ/JJJJ-MM` (ein normaler Ordner, bei Bedarf angelegt).
-  Fotos werden nie abgeglichen. Vorschläge werden nie aufgeräumt, sondern beim Lesen gefiltert
+- API and worker are separate processes in the same Python package and image.
+- HTTP routers and job handlers stay thin; shared domain logic belongs neither
+  in the router nor in the worker loop.
+- Configuration comes from environment variables and is validated centrally.
+  Never log credentials, document contents, or model prompts.
+- Database changes go through Alembic. The API runs migrations on startup
+  before accepting requests; the worker waits for the current schema. Until
+  the first release there is only `migrations/versions/0001_initial.py`:
+  schema changes go directly there, local data is reset with
+  `scripts/reset_dev.py`, and code for old data or older workers is dropped.
+  From the first release on, migrations are versioned and backward compatible.
+- Tenants are separate libraries in one installation (`db/tenancy.py`).
+  Every tenant-owned table has `tenant_id` (default `paperlark_tenant()`, the
+  connection's `paperlark.tenant_id`) and a row-level security policy; pool
+  connections act as `paperlark_app`, which the policies apply to. Tenant code
+  reaches the database only through a `TenantPool` (API: `api/access.py`,
+  worker: one per job's tenant), never through the plain pool, and does not
+  filter by `tenant_id` by hand. References between tenant-owned tables are
+  composite foreign keys including `tenant_id`, because foreign key checks
+  bypass row-level security; unique constraints and `ON CONFLICT` targets
+  include `tenant_id`. Only the worker reads `jobs` across tenants.
+- PostgreSQL is the job queue. Claim jobs atomically with
+  `FOR UPDATE SKIP LOCKED`; claims must expire and be renewable.
+- Jobs may run more than once. Handlers and their external side effects must
+  be idempotent; expired workers must no longer complete results or failures
+  as current work.
+- Originals and derived files live together under
+  `data/tenants/<tenant-id>/archive/<first-two-hash-characters>/`; archive
+  paths in the database are relative to the tenant's directory
+  (`StepContext.data_dir`). The database is authoritative; the pipeline writes
+  no JSON sidecars.
+- What derives from the bytes alone (technical data, text, search index,
+  embeddings) belongs to `contents` and is produced only once per hash and
+  tenant; file name, library, and user decisions belong to `documents`,
+  folder assignments to `memberships`. Matching changes only automatic
+  memberships; manual and rejected ones are set by the user alone. Library
+  rules live in `paperlark/library/`, not in the API or steps; this includes
+  where an upload goes and what it is called (`library/placement.py`).
+  `library/` imports nothing from `pipeline/` or `jobs/`.
+- What belongs to the content may depend only on the bytes: an upload's file
+  name, date, or target never flow into technical data, text, or facts. What
+  depends on them is decided by registration per upload. Byte-identical
+  uploads get their own `uploads` rows without storing the original again.
+- Every transaction that changes folders, documents, or memberships first
+  calls `library.changes.lock()` (per tenant) and logs through
+  `changes.record()`, so the change feed stays gapless. Lock order everywhere:
+  library lock, then job fence (steps take their locks in `Step.lock`, before
+  the runner's fence).
+- User decisions are memberships (`manual`, `rejected`), a document's library,
+  and dismissed new folder paths. Paperlark never changes the library by
+  itself; only the user moves between documents and photos
+  (`pipeline/moves.py`), then the new library's pipeline analyzes the file
+  again. Folders belong to one library; a photo has exactly one (manual)
+  membership in a photo folder, without a choice in the date folder
+  `YYYY/YYYY-MM` (a normal folder, created when needed). Photos are never
+  matched. Suggestions are never cleaned up but filtered when read
   (`suggestions.visible`).
-- Ob ein Dokument neu abgeglichen wird, entscheiden allein die Fingerabdrücke
-  aus `library/knowledge.py` (`knowledge.stale`), keine Zeitstempel. Ein
-  Abgleichsergebnis wird nur über `matching.apply` gespeichert, das veraltete
-  Antworten (andere Auswertung, anderes Ordnerwissen) verwirft.
-- Dokumente und Fotos haben getrennte Pipelines; gemeinsam sind nur Prüfen,
-  Archivieren, technische Daten und Embeddings. Bibliotheksspezifische Stufen
-  liegen unter `pipeline/steps/documents/` bzw. `pipeline/steps/photos/`, die
-  Zusammensetzung in `pipeline/steps/__init__.py` (`PIPELINES`). Eine Stufe
-  läuft erst, wenn alle vorherigen ihrer Pipeline erledigt sind.
-- Nur Originalbytes und technische Daten hängen am Inhalt (`contents`). Alles
-  Ausgewertete hängt an der Auswertung des Laufs (`analyses`, ID = Lauf-ID):
-  Text in `analysis_pages.text` (nicht in JSONB), Merkmale einschließlich des
-  Partners in `analysis_attributes` und `analysis_tags`, Embeddings in
-  `analysis_chunks`. Jeder Lauf wertet neu aus; nichts wird zwischen Uploads
-  wiederverwendet. Die Registrierung macht die Auswertung zur aktuellen des
-  Dokuments (`documents.attach_analysis`), wenn das Dokument noch dazu passt.
-- Eine Pipelinestufe ist eine `Step`-Unterklasse. `load` liest Datenbank
-  und Dateien, `run` arbeitet ohne Datenbankzugriff, `save` schreibt in einer
-  Transaktion die Fachdaten der Stufe; `step_runs` erhält nur die kleine
-  Zusammenfassung. Reihenfolge, Sperren, Fehler und Lauf-Zustand regelt
-  allein `pipeline/runner.py`.
-- Formatspezifische Logik gehört nach `pipeline/formats/<format>.py` und wird in
-  `pipeline/formats/__init__.py` registriert; Formate rufen keine Modelle auf.
-  Modellaufrufe laufen über den `ModelClient` aus `core/models.py`.
-- Eingangsdateien erst nach Archivierung (atomar geschrieben, fsync) und Commit
-  entfernen (Stufe 2). Nach
-  ausgeschöpften Versuchen oder dauerhaften Fehlern fehlgeschlagene Dateien
-  ohne Überschreiben nach `data/failed` verschieben; veränderte Dateien
-  erhalten. Der Status eines Uploads liest nur die Datenbank.
-- Änderungen über die API und Registrierungen fordern den Bibliotheksjob an
-  (`jobs/library_match.request`), die Änderungen des Abgleichs selbst nicht.
-  Upload-Jobs haben höhere Priorität; lange Jobs geben nach jeder Einheit nach,
-  wenn ein höher priorisierter Job wartet.
-- Langlaufende Verarbeitung und externe Modellaufrufe gehören nicht in eine
-  offene Datenbanktransaktion. Fehler und Wiederholungen müssen sichtbar und
-  begrenzt sein.
-- `/api/health` bleibt ein einfacher Liveness-Check; `/api/ready` prüft die
-  Datenbankverbindung. Keine nicht authentifizierten produktiven Aktionen
-  hinzufügen: Bis Authentifizierung existiert, hängen alle anderen Router an
-  `require_dev_api` (`DEV_API_ENABLED`), und ändernde Anfragen verlangen den
-  Header `X-Paperlark-Request`.
-- Neue Funktionen mit gezielten Tests abdecken. Datenbanktests nur gegen eine
-  isolierte Testdatenbank ausführen, niemals gegen vorhandene Nutzerdaten:
-  `scripts/test.sh` startet eine eigene. Tests ersetzen das Modell durch den
-  `FakeModelClient` aus `tests/fakes.py`, nicht durch Patches von Modulpfaden.
-  Wenige Tests mit dem Marker `model` rufen die konfigurierten Modelle auf
-  (`PAPERLARK_MODEL_TESTS=1`); sie laufen vor Änderungen an Prompts und Modellen.
+- Whether a document is matched again is decided solely by the fingerprints
+  from `library/knowledge.py` (`knowledge.stale`), not timestamps. A match
+  result is stored only through `matching.apply`, which discards outdated
+  answers (different analysis, different folder knowledge).
+- Documents and photos have separate pipelines; only validation, archiving,
+  technical data, and embeddings are shared. Library-specific steps live under
+  `pipeline/steps/documents/` and `pipeline/steps/photos/`, their composition
+  in `pipeline/steps/__init__.py` (`PIPELINES`). A step runs only when all
+  earlier steps of its pipeline are done.
+- Only original bytes and technical data belong to the content (`contents`).
+  Everything analyzed belongs to the run's analysis (`analyses`, ID = run ID):
+  text in `analysis_pages.text` (not in JSONB), attributes including the
+  partner in `analysis_attributes` and `analysis_tags`, embeddings in
+  `analysis_chunks`. Every run analyzes anew; nothing is reused between
+  uploads. Registration makes the analysis the document's current one
+  (`documents.attach_analysis`) if the document still fits it.
+- A pipeline step is a `Step` subclass. `load` reads the database and files,
+  `run` works without database access, `save` writes the step's domain data
+  in one transaction; `step_runs` gets only the small summary. Order, locks,
+  errors, and run state are handled by `pipeline/runner.py` alone.
+- Format-specific logic belongs in `pipeline/formats/<format>.py` and is
+  registered in `pipeline/formats/__init__.py`; formats do not call models.
+  Model calls go through the `ModelClient` from `core/models.py`.
+- Remove incoming files only after archiving (written atomically, fsync) and
+  commit (step 2). After exhausted attempts or permanent errors, move failed
+  files to the tenant's `failed/` without overwriting; keep changed files. An
+  upload's status reads only the database.
+- Changes through the API and registrations request the library job
+  (`jobs/library_match.request`, one coalesced job per tenant); the matcher's
+  own changes do not. Upload jobs have higher priority; long jobs yield after
+  each unit when a higher-priority job waits.
+- Long-running processing and external model calls do not belong in an open
+  database transaction. Errors and retries must be visible and bounded.
+- `/api/health` stays a simple liveness check; `/api/ready` checks the
+  database connection. Do not add unauthenticated productive actions: until
+  authentication exists, all other routers depend on `require_dev_api`
+  (`DEV_API_ENABLED`) and serve the tenant `DEV_TENANT`, and changing requests
+  require the header `X-Paperlark-Request`.
+- Cover new features with targeted tests. Run database tests only against an
+  isolated test database, never against existing user data: `scripts/test.sh`
+  starts its own. Tests replace the model with the `FakeModelClient` from
+  `tests/fakes.py`, not by patching module paths. A few tests marked `model`
+  call the configured models (`PAPERLARK_MODEL_TESTS=1`); they run before
+  changes to prompts and models.

@@ -15,14 +15,14 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg_pool import ConnectionPool
 
 from paperlark.core.config import Settings
 from paperlark.core.models import ModelClient
+from paperlark.db.tenancy import TenantPool
 from paperlark.jobs import fence as fencing
 from paperlark.jobs.fence import Fence
 from paperlark.jobs.kinds import (
-    LIBRARY_PRIORITY, MATCH_LIBRARY, MATCH_LIBRARY_DELAY_SECONDS, MATCH_LIBRARY_JOB_ID,
+    LIBRARY_PRIORITY, MATCH_LIBRARY, MATCH_LIBRARY_DELAY_SECONDS, match_library_job_id,
 )
 from paperlark.jobs.queue import enqueue_coalesced
 from paperlark.library import changes, documents, knowledge, matching
@@ -31,14 +31,18 @@ logger = logging.getLogger(__name__)
 
 
 def request(connection: Connection[Any], delay_seconds: float = MATCH_LIBRARY_DELAY_SECONDS) -> None:
-    """Ask for a library run within the caller's transaction."""
+    """Ask for a run for the connection's tenant within the caller's transaction."""
+    row = connection.execute("SELECT paperlark_tenant() AS tenant_id").fetchone()
+    if row is None or row["tenant_id"] is None:
+        raise ValueError("The connection is bound to no tenant")
     enqueue_coalesced(
-        connection, MATCH_LIBRARY, MATCH_LIBRARY_JOB_ID, delay_seconds, priority=LIBRARY_PRIORITY,
+        connection, MATCH_LIBRARY, match_library_job_id(row["tenant_id"]), delay_seconds,
+        priority=LIBRARY_PRIORITY,
     )
 
 
 def match_document(
-    pool: ConnectionPool, models: ModelClient, settings: Settings, document_id: UUID,
+    pool: TenantPool, models: ModelClient, settings: Settings, document_id: UUID,
     fence: Fence | None = None, folder_knowledge: knowledge.Knowledge | None = None,
 ) -> dict[str, Any]:
     """Match one document outside the document pipeline; an unusable answer is stored as such."""
@@ -57,7 +61,7 @@ def match_document(
 
 
 def match_library(
-    pool: ConnectionPool, models: ModelClient, settings: Settings,
+    pool: TenantPool, models: ModelClient, settings: Settings,
     fence: Fence | None = None, should_yield: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     with pool.connection(timeout=5) as connection:

@@ -1,144 +1,190 @@
 # Paperlark
 
-> Arbeitstitel. Status: lokaler Entwicklungsstack mit Upload, getrennten
-> Pipelines für Dokumente und Fotos und selbstfüllenden Ordnern; Suche,
-> Authentifizierung und die Sync-App sind noch geplant.
+> Working title. Status: local development stack with uploads, separate
+> pipelines for documents and photos, self-filling folders, and separate
+> tenants; search, authentication, and the sync app are still planned.
 
-KI-gestütztes Dokumenten- und Fotoarchiv für zu Hause, Open Source.
-Das folgende Zielbild enthält noch nicht implementierte Funktionen:
+AI-assisted document and photo archive for the home, open source.
+The following target picture includes features that are not implemented yet:
 
-- Dateien per Web-Upload oder später über eine plattformübergreifende App einliefern, die einen lokalen Ordner synchronisiert und eine Schnellsuche per Tastenkürzel bietet
-- Text und OCR, Beschreibung und Verschlagwortung mit einem **frei wählbaren Modell** (lokal oder Cloud, OpenAI-kompatibler Endpoint)
-- **Alle Fotos** werden vom Vision-Modell beschrieben und sind danach per Text auffindbar
-- **Selbstfüllende Ordner:** Der Nutzer legt Ordner an und benennt sie in seiner Sprache; Paperlark ordnet passende Dokumente automatisch zu, auch in mehrere Ordner, und lernt aus Korrekturen. Fotos liegen in einer Mediathek mit Galerieansicht. Physisch werden alle Dateien gemeinsam nach Inhalts-Hash gespeichert
-- Hybrid-Suche (Volltext und Bedeutung) in einer Weboberfläche
-- Kalender und Kontakte folgen später
+- Add files by web upload or, later, through a cross-platform app that syncs a local folder and offers quick search via a keyboard shortcut
+- Text and OCR, descriptions, and tagging with a **model of your choice** (local or cloud, OpenAI-compatible endpoint)
+- **Every photo** is described by the vision model and can then be found by text
+- **Self-filling folders:** users create folders and name them in their own language; Paperlark files matching documents automatically, also into several folders, and learns from corrections. Photos live in a media library with a gallery view. Physically, all files are stored together by content hash
+- **Separate tenants:** one installation can host several independent libraries, e.g. one per family
+- Hybrid search (full text and meaning) in a web interface
+- Calendar and contacts later
 
-## Dokumentation
+## Documentation
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Ziel, aktueller Stand,
-  Ablage und Datenmodell, Ordner und Mediathek, Synchronisation, offene
-  Entscheidungen.
-- [docs/PIPELINE.md](docs/PIPELINE.md): was mit einer hochgeladenen Datei
-  passiert, als lesbarer Pseudocode – Annahme, die Pipelines für Dokumente und
-  Fotos, Verschieben zwischen den Bibliotheken, Ordnerabgleich, Aufräumen.
-- [backend/AGENTS.md](backend/AGENTS.md): Konventionen für die Arbeit am Backend.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): goals, current state,
+  storage and data model, folders and media library, sync, open decisions.
+- [docs/PIPELINE.md](docs/PIPELINE.md): what happens to an uploaded file, as
+  readable pseudocode – intake, the document and photo pipelines, moving
+  between libraries, folder matching, cleanup.
+- [backend/AGENTS.md](backend/AGENTS.md): conventions for working on the backend.
 
-## Schnellstart (Entwicklung)
+## Quick start (development)
 
 ```bash
 cp .env.example .env
-# In .env POSTGRES_PASSWORD auf einen zufälligen Hex-Wert setzen,
-# z. B. erzeugt mit: openssl rand -hex 32
+# In .env, set POSTGRES_PASSWORD to a random hex value,
+# e.g. generated with: openssl rand -hex 32
 docker compose up -d --build
-# Oberfläche: http://localhost:8080
+# Interface: http://localhost:8080
 ```
 
-Docker und das Compose-Plugin müssen installiert und gestartet sein.
-`/api/health` prüft, ob die API läuft, `/api/ready` zusätzlich die Datenbank.
-`docker compose down` stoppt den Stack; Datenbank- und Modellvolume sowie
-`./data` bleiben erhalten. Das Datenbankpasswort nach dem ersten Start nicht
-ändern, ohne die bestehende Datenbank anzupassen.
+Docker and the Compose plugin must be installed and running.
+`/api/health` checks that the API is running, `/api/ready` also checks the
+database. `docker compose down` stops the stack; the database and model
+volumes and `./data` are kept. Do not change the database password after the
+first start without adapting the existing database.
 
-Es gibt noch keine Authentifizierung: Der Stack ist nur für die lokale
-Entwicklung gedacht, der Port nur über localhost erreichbar. Nicht öffentlich
-betreiben.
+There is no authentication yet: the stack is meant for local development only,
+and the port is reachable via localhost only. Do not expose it publicly.
 
-### Entwicklung mit automatischer Aktualisierung
+### Development with automatic reload
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build --watch
 ```
 
-Änderungen im Python-Paket starten API und Worker neu, Änderungen am Frontend
-bauen den Proxy neu. Mit `--profile local-ai-cpu` vor `up` startet zusätzlich
-Ollama. PostgreSQL ist dann unter `127.0.0.1:5435` erreichbar (`POSTGRES_PORT`
-in `.env`). Die Entwicklungs-Compose-Datei schaltet die API frei
-(`DEV_API_ENABLED`), die sonst ohne Authentifizierung deaktiviert ist.
+Changes to the Python package restart the API and worker, changes to the
+frontend rebuild the proxy. With `--profile local-ai-cpu` before `up`, Ollama
+starts as well. PostgreSQL is then reachable at `127.0.0.1:5435`
+(`POSTGRES_PORT` in `.env`). The development Compose file enables the API
+(`DEV_API_ENABLED`), which is otherwise disabled without authentication.
 
-Die API führt Migrationen beim Start aus; der Worker wartet auf das aktuelle
-Schema. Bis zur ersten Auslieferung gibt es nur die Ausgangsmigration
-`backend/migrations/versions/0001_initial.py`: Schemaänderungen gehen direkt
-dorthin, danach müssen die lokalen Daten zurückgesetzt werden.
+The API runs migrations on startup; the worker waits for the current schema.
+Until the first release there is only the initial migration
+`backend/migrations/versions/0001_initial.py`: schema changes go directly
+there, after which local data must be reset.
 
-### Lokale Entwicklungsdaten zurücksetzen
+### Tenants
+
+Each tenant has its own library: documents, photos, folders, settings,
+attribute vocabulary, and files under `data/tenants/<tenant-id>/`. PostgreSQL
+row-level security keeps tenants apart; identical files are deduplicated only
+within a tenant. Until authentication exists, the development API serves one
+tenant, `DEV_TENANT` (default `default`), which it creates on startup. More
+tenants are created with:
+
+```bash
+docker compose exec app python -m paperlark.tenants create smith --name "Smith family"
+docker compose exec app python -m paperlark.tenants list
+```
+
+To use another tenant in the interface, set `DEV_TENANT` to its slug and
+restart the app. The worker processes jobs of all tenants.
+
+### Resetting local development data
 
 ```bash
 python3 scripts/reset_dev.py
 ```
 
-**Achtung:** Nach Eingabe von `RESET` verwirft das Skript das gesamte
-Datenbankschema mit allen Daten sowie `data/archive`, `data/failed` und
-`data/uploads` – einschließlich der Originaldateien. `.env`, andere Inhalte in
-`data` und das Modellvolume bleiben erhalten. Die Compose-Datenbank muss
-laufen; laufende API- und Worker-Container hält das Skript an und startet sie
-danach wieder.
+**Warning:** after you type `RESET`, the script drops the entire database
+schema with all data as well as `data/tenants` – including the original
+files. `.env`, other contents of `data`, and the model volume are kept. The
+Compose database must be running; the script stops running API and worker
+containers and starts them again afterwards.
 
-## Oberfläche und API
+## Interface and API
 
-Die Oberfläche hat vier Bereiche: **Documents** (Ordnerbaum, Inbox, nicht
-zugeordnete Dokumente, Papierkorb, Details), **Media library** (Galerie nach
-Monaten), **Uploads** (Hochladen und Ergebnis jeder Stufe, einzeln neu
-startbar) und **Settings** (Sprache und Beschreibung des Eigentümers).
+The interface has four areas: **Documents** (folder tree, inbox, unfiled
+documents, trash, details), **Media library** (gallery by month), **Uploads**
+(uploading and the result of each step, which can be rerun individually), and
+**Settings** (language and description of the owner).
 
-Wie Dateien angenommen, ausgewertet, abgelegt und verschoben werden, steht in
-[PIPELINE.md](docs/PIPELINE.md). Die Endpunkte im Überblick:
+How files are received, analyzed, filed, and moved is described in
+[PIPELINE.md](docs/PIPELINE.md). The endpoints at a glance:
 
-| Endpunkt | Zweck |
+| Endpoint | Purpose |
 |---|---|
-| `POST /api/uploads?filename=…&library=documents\|photos` | Datei hochladen; optional `folder`, `inbox`, `modified_at`. Eine neue Fassung nennt stattdessen `document_id` und `expected_revision`. |
-| `GET /api/uploads/{id}`, `…/preview`, `POST …/steps/{step}` | Stand und Ergebnis jeder Stufe, Vorschau, Stufe einzeln ausführen (Entwicklung) |
-| `GET`/`POST /api/folders`, `PATCH`/`DELETE /api/folders/{id}`, `GET …/documents` | Ordner beider Bibliotheken (`?library=` filtert) anlegen, ändern, löschen, Inhalt lesen |
-| `GET /api/documents?open=true\|inbox=true\|trash=true` | Nicht zugeordnete Dokumente mit Vorschlägen, Inbox, Papierkorb |
-| `GET`/`PATCH`/`DELETE /api/documents/{id}`, `POST …/restore`, `…/download`, `…/preview` | Ansehen, umbenennen, in die andere Bibliothek verschieben (`{"library": …}`), löschen, wiederherstellen |
-| `PUT`/`DELETE /api/documents/{id}/folders/{folder_id}` | In einen Ordner legen bzw. herausnehmen (Ordner der anderen Bibliothek: verschieben) |
-| `GET /api/suggestions/new-folders`, `POST …/accept`, `POST …/dismiss` | Vorgeschlagene neue Ordner annehmen oder verwerfen |
-| `GET /api/media?after=…`, `GET /api/media/months` | Fotos neueste zuerst, Monate der Zeitleiste |
-| `GET /api/snapshot`, `GET /api/changes?since=…` | Ausgangsbestand und Änderungsfeed für einen späteren Sync-Client |
-| `GET`/`PUT /api/settings` | Sprache und Beschreibung des Eigentümers |
+| `POST /api/uploads?filename=…&library=documents\|photos` | Upload a file; optionally `folder`, `inbox`, `modified_at`. A new version names `document_id` and `expected_revision` instead. |
+| `GET /api/uploads/{id}`, `…/preview`, `POST …/steps/{step}` | State and result of each step, preview, run a single step (development) |
+| `GET`/`POST /api/folders`, `PATCH`/`DELETE /api/folders/{id}`, `GET …/documents` | Create, change, delete folders of both libraries (`?library=` filters), read their contents |
+| `GET /api/documents?open=true\|inbox=true\|trash=true` | Unfiled documents with suggestions, inbox, trash |
+| `GET`/`PATCH`/`DELETE /api/documents/{id}`, `POST …/restore`, `…/download`, `…/preview` | View, rename, move to the other library (`{"library": …}`), delete, restore |
+| `PUT`/`DELETE /api/documents/{id}/folders/{folder_id}` | Put into or take out of a folder (a folder of the other library: move) |
+| `GET /api/suggestions/new-folders`, `POST …/accept`, `POST …/dismiss` | Accept or dismiss suggested new folders |
+| `GET /api/media?after=…`, `GET /api/media/months` | Photos newest first, months of the timeline |
+| `GET /api/snapshot`, `GET /api/changes?since=…` | Initial state and change feed for a future sync client |
+| `GET`/`PUT /api/settings` | Language and description of the owner |
 
-Ändernde Anfragen brauchen den Header `X-Paperlark-Request: 1` (Schutz vor
-Cross-Site-Anfragen an localhost).
+Changing requests need the header `X-Paperlark-Request: 1` (protection against
+cross-site requests to localhost).
 
 ## Tests
 
 ```bash
-scripts/test.sh                      # alle Tests ohne Modell
+scripts/test.sh                      # all tests without a model
 scripts/test.sh tests/test_library.py -k inbox
-PAPERLARK_MODEL_TESTS=1 scripts/test.sh -m model   # gegen die konfigurierten Modelle
+PAPERLARK_MODEL_TESTS=1 scripts/test.sh -m model   # against the configured models
+PAPERLARK_CORPUS_TESTS=1 scripts/test.sh -m corpus -k test_document  # real documents
+PAPERLARK_CORPUS_TESTS=1 scripts/test.sh -m corpus -k test_photo     # real photos
+PAPERLARK_CORPUS_TESTS=1 scripts/test.sh -m corpus -k "D01_ or P03_" # single files
 ```
 
-Das Skript startet eine eigene PostgreSQL-Instanz mit pgvector
-(`paperlark-test-db`) und führt `pytest` in einem Container aus;
-Entwicklungsdaten bleiben unberührt. Die meisten Tests ersetzen das Modell
-durch `tests/fakes.py` (`FakeModelClient`). Die Tests mit dem Marker `model`
-brauchen das laufende Ollama aus dem Profil `local-ai-cpu` und dauern auf der
-CPU einige Minuten; sie sollten vor Änderungen an Prompts oder
-Modell-Einstellungen laufen.
+The corpus tests run every file in `backend/tests/files` through the whole
+pipeline with the configured models and compare the result with
+`backend/tests/corpus.py`, which says what each file tests and what is
+expected. Every comparison is also written to `backend/tests/files/report.json`
+(not committed), merged across runs, so model or prompt changes can be
+compared. The full corpus takes hours on a CPU; select files with `-k`.
 
-## Lokales Modell
+The script starts its own PostgreSQL instance with pgvector
+(`paperlark-test-db`) and runs `pytest` in a container; development data is
+left untouched. Most tests replace the model with `tests/fakes.py`
+(`FakeModelClient`). Run the tests marked `model` before changing prompts or
+model settings. Model and corpus tests use the Ollama app on this machine if it
+runs (see [Local model](#local-model)); otherwise the script starts Ollama from
+the `local-ai-cpu` profile and stops it again afterwards. Missing models are
+pulled either way; a `MODEL_URL` in the shell overrides both.
+
+## Local model
+
+Paperlark needs an Ollama endpoint for its vision, text, and embedding models.
+`MODEL_URL` sets it, `VISION_MODEL` the model for pages and photos, `TEXT_MODEL`
+the one for facts and folder matching, `EMBEDDING_MODEL` the one for semantic
+search.
+
+**On a Mac (recommended): Ollama as an app.** It uses the Mac's GPU and is many
+times faster than the container. Install or copy `Ollama.app` (it runs without
+admin rights; the command-line tool it offers to install is not needed), start
+it, pull the models, and point Paperlark to it in `.env`:
+
+```bash
+~/Applications/Ollama.app/Contents/Resources/ollama pull qwen3.5:9b
+~/Applications/Ollama.app/Contents/Resources/ollama pull qwen3-embedding:0.6b
+echo "MODEL_URL=http://host.docker.internal:11434" >> .env
+docker compose up -d
+```
+
+`scripts/test.sh` uses this Ollama automatically when it runs.
+
+**Elsewhere: Ollama in a container** (Compose profile `local-ai-cpu`):
 
 ```bash
 docker compose --profile local-ai-cpu up -d
 docker compose logs -f ollama-pull
 ```
 
-`ollama-pull` lädt die konfigurierten Modelle ins Docker-Volume `models`. Auf
-dem Mac läuft Ollama im Container auf der CPU, Bildverarbeitung ist daher
-langsam. `MODEL_URL` (Standard `http://ollama-cpu:11434`) bestimmt den
-Endpoint, `VISION_MODEL` das Modell für Seiten und Fotos, `TEXT_MODEL` das für
-Merkmale und Ordnerabgleich, `EMBEDDING_MODEL` das für die Bedeutungssuche.
+`ollama-pull` downloads the configured models into the Docker volume `models`;
+`MODEL_URL` keeps its default `http://ollama-cpu:11434`. The container runs on
+the CPU, so image processing is slow; on a Mac it also takes every CPU core
+Docker is allowed, which can leave macOS unresponsive during long runs.
 
-## Aufbau
+## Layout
 
 ```
-backend/    FastAPI-App und Worker (Pipelines, Bibliothek, Jobs), Python
+backend/    FastAPI app and worker (pipelines, library, jobs), Python
 frontend/   Svelte 5, Vite, TypeScript
-deploy/     Proxy-Konfiguration
-docs/       Architektur und Pipeline
-scripts/    Tests und Zurücksetzen der Entwicklungsdaten
+deploy/     Proxy configuration
+docs/       Architecture and pipeline
+scripts/    Tests and resetting development data
 ```
 
-## Lizenz
+## License
 
-Noch offen (AGPL-3.0 oder Apache-2.0, siehe Architektur, offene Punkte).
+Still open (AGPL-3.0 or Apache-2.0, see architecture, open points).

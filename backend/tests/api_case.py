@@ -18,8 +18,10 @@ from paperlark.api.suggestions import router as suggestions_router
 from paperlark.api.sync import router as sync_router
 from paperlark.api.uploads import router as uploads_router
 from paperlark.core.config import Settings
+from paperlark.db import tenancy
 from paperlark.db.migrations import migrate
 from paperlark.db.pool import create_pool
+from paperlark.db.tenancy import TenantPool
 from fakes import FakeModelClient
 from paperlark.library.matching import MatchAnswer
 from paperlark.pipeline.analysis import load_pages
@@ -39,7 +41,7 @@ def facts_answer(**changes):
         "attributes": [
             {"key": "partner", "value": "Telekom"},
             {"key": "document_number", "value": "4711"},
-            {"key": "amount", "value": "12.50"},
+            {"key": "gross_amount", "value": "12.50"},
             {"key": "currency", "value": "EUR"},
             {"key": "meter_number", "value": "A-17"},
         ],
@@ -88,9 +90,12 @@ class ApiTestCase(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.data_dir = Path(self.temporary.name)
-        self.pool = create_pool(Settings.from_env())
-        self.pool.open(wait=True, timeout=10)
-        self.addCleanup(self.pool.close)
+        self.raw_pool = create_pool(Settings.from_env())
+        self.raw_pool.open(wait=True, timeout=10)
+        self.addCleanup(self.raw_pool.close)
+        self.tenant_id = tenancy.ensure(self.raw_pool, "test", self.data_dir)
+        self.tenant_dir = tenancy.data_dir(self.data_dir, self.tenant_id)
+        self.pool = TenantPool(self.raw_pool, self.tenant_id)
         with self.pool.connection() as connection:
             connection.execute("DELETE FROM uploads")
             connection.execute("DELETE FROM jobs")
@@ -106,7 +111,8 @@ class ApiTestCase(unittest.TestCase):
         self.models = FakeModelClient()
         self.script()
         self.app = FastAPI()
-        self.app.state.pool = self.pool
+        self.app.state.pool = self.raw_pool
+        self.app.state.tenant_id = self.tenant_id
         self.app.state.models = self.models
         self.app.state.settings = Settings(
             database_url="unused",

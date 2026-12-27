@@ -46,11 +46,12 @@ def test_reset_clears_only_selected_local_directories(reset_environment, tmp_pat
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("keep")
-    (data / "failed" / "link").symlink_to(outside, target_is_directory=True)
-    nested = data / "archive" / "nested"
-    nested.mkdir()
+    (data / "tenants" / "link").symlink_to(outside, target_is_directory=True)
+    tenant = data / "tenants" / str(uuid4())
+    nested = tenant / "archive" / "nested"
+    nested.mkdir(parents=True)
     (nested / "original").write_text("image")
-    upload = data / "uploads" / str(uuid4())
+    upload = tenant / "uploads" / str(uuid4())
     upload.mkdir(parents=True)
     (upload / "source").write_bytes(b"uploaded original")
     (upload / "receipt.json").write_text("{}")
@@ -72,11 +73,11 @@ def test_cancelled_reset_does_not_change_data(reset_environment, monkeypatch):
     data, _, calls = reset_environment
     monkeypatch.setattr("builtins.input", lambda prompt: "no")
     assert reset_dev.main() == 1
-    assert (data / "failed" / "original.txt").is_file()
+    assert (data / "tenants" / "original.txt").is_file()
     assert all(args[0] != "exec" for args, _ in calls)
 
 
-@pytest.mark.parametrize("directory_name", ["archive", "uploads"])
+@pytest.mark.parametrize("directory_name", reset_dev.DATA_DIRECTORIES)
 def test_reset_rejects_external_mount_and_symlink(
     reset_environment, tmp_path, monkeypatch, directory_name
 ):
@@ -89,7 +90,7 @@ def test_reset_rejects_external_mount_and_symlink(
     (data / directory_name).rmdir()
     (data / directory_name).symlink_to(tmp_path, target_is_directory=True)
     assert reset_dev.main() == 1
-    assert (data / "failed" / "original.txt").is_file()
+    assert (tmp_path / ".env").read_text() == "keep"
     assert all(args[0] != "exec" for args, _ in calls)
 
 
@@ -105,12 +106,12 @@ def test_database_failure_does_not_delete_files(reset_environment, monkeypatch):
     monkeypatch.setattr(reset_dev, "compose", fail_database)
     monkeypatch.setattr("builtins.input", lambda prompt: "RESET")
     assert reset_dev.main() == 1
-    assert (data / "archive" / "original.txt").is_file()
+    assert (data / "tenants" / "original.txt").is_file()
     # Stopped services are started again even when the reset fails.
     assert [args[0] for args, _ in calls][-1] == "start"
 
 
-@pytest.mark.parametrize("directory_name", ["archive", "uploads"])
+@pytest.mark.parametrize("directory_name", reset_dev.DATA_DIRECTORIES)
 def test_reset_rechecks_directory_before_removing_files(
     reset_environment, tmp_path, monkeypatch, directory_name
 ):
@@ -139,9 +140,13 @@ def test_reset_sql_drops_the_schema_and_migration_recreates_it():
         pytest.fail("Tests require an isolated database and PAPERLARK_TEST_DATABASE=1")
     migrate()
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
+        tenant_id = uuid4()
         connection.execute(
-            "INSERT INTO jobs (id, kind, payload) VALUES (%s, 'system.echo', '{}')",
-            (uuid4(),),
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'Reset')", (tenant_id, f"reset-{tenant_id}"),
+        )
+        connection.execute(
+            "INSERT INTO jobs (id, tenant_id, kind, payload) VALUES (%s, %s, 'system.echo', '{}')",
+            (uuid4(), tenant_id),
         )
         connection.execute(reset_dev.RESET_SQL)
         assert connection.execute(
@@ -149,6 +154,6 @@ def test_reset_sql_drops_the_schema_and_migration_recreates_it():
         ).fetchone() == (0,)
     migrate()
     with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
-        assert connection.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
-        seeds = connection.execute("SELECT count(*) FROM attribute_keys").fetchone()
+        assert connection.execute("SELECT count(*) FROM tenants").fetchone() == (0,)
+        seeds = connection.execute("SELECT count(*) FROM builtin_attribute_keys").fetchone()
         assert seeds is not None and seeds[0] > 0

@@ -8,9 +8,9 @@ from PIL.PngImagePlugin import PngInfo
 
 from api_case import TESTER, ApiTestCase, facts_answer
 from paperlark.jobs.handlers import JobHandlers
-from paperlark.jobs.kinds import LIBRARY_PRIORITY, MATCH_LIBRARY, MATCH_LIBRARY_JOB_ID
+from paperlark.jobs.kinds import LIBRARY_PRIORITY, MATCH_LIBRARY, match_library_job_id
 from paperlark.jobs.queue import Job, JobQueue
-from paperlark.pipeline.facts.answer import PhotoFactsAnswer
+from paperlark.pipeline.facts.answer import DocumentFactsAnswer, PhotoFactsAnswer
 from paperlark.library import knowledge, matching
 from paperlark.library.matching import MatchAnswer
 from paperlark.pipeline.types import StepError
@@ -71,7 +71,7 @@ class LibraryTests(ApiTestCase):
 
     def run_library_job(self, folders=(), **answers):
         """Run the library job once; returns its result and how many matches it asked for."""
-        job = Job(MATCH_LIBRARY_JOB_ID, MATCH_LIBRARY, {}, 1, 3, uuid4())
+        job = Job(match_library_job_id(self.tenant_id), MATCH_LIBRARY, {}, 1, 3, uuid4())
         self.script(folders=folders, **answers)
         self.models.reset()
         result = JobHandlers(self.runner)(job, lambda _connection: True)
@@ -101,7 +101,7 @@ class LibraryTests(ApiTestCase):
         )
         self.assertEqual(response.status_code, 404, response.text)
         self.assertEqual(self.client.get("/api/folders").json(), [])
-        self.assertEqual(list((self.data_dir / "uploads").iterdir()), [])
+        self.assertEqual(list((self.tenant_dir / "uploads").iterdir()), [])
         # Deleted after the upload was accepted: the upload fails for good.
         folder = self.folder("Alt")
         upload_id = self.upload_to(b"Brief", folder="Alt")
@@ -174,7 +174,7 @@ class LibraryTests(ApiTestCase):
         self.folder("Versicherungen")
         with self.pool.connection() as connection:
             job = connection.execute(
-                "SELECT kind, status FROM jobs WHERE id = %s", (MATCH_LIBRARY_JOB_ID,),
+                "SELECT kind, status FROM jobs WHERE id = %s", (match_library_job_id(self.tenant_id),),
             ).fetchone()
         self.assertEqual(dict(job or {}), {"kind": MATCH_LIBRARY, "status": "queued"})
         result, _calls = self.run_library_job(["Versicherungen"])
@@ -293,6 +293,27 @@ class LibraryTests(ApiTestCase):
         self.assertEqual((unfiled["inbox"], self.places(unfiled)), (False, []))
         self.assertEqual(self.root(), ["2024-12-03 Telekom Rechnung 4711.txt"])
 
+    def test_only_tags_of_several_documents_are_offered_for_reuse(self):
+        for content, tags in [(b"eins", ["Telefon"]), (b"zwei", ["Telefon", "Einmalig"])]:
+            self.process(self.upload_to(content), facts=facts_answer(tags=tags))
+        self.process(self.upload_to(b"drei"))
+        prompt = self.models.calls_for(DocumentFactsAnswer)[-1].prompt
+        offered = prompt.split("## Frequent tags", 1)[1].split("##", 1)[0]
+        # A tag used once may be a slip; offered for reuse, it would spread.
+        self.assertIn('"Telefon"', offered)
+        self.assertNotIn("Einmalig", offered)
+
+    def test_inbox_names_start_with_the_document_date_else_the_upload_day(self):
+        # A date the model writes into the name never counts: it is often invented.
+        for document_date, proposed, detail in [
+            ("2024-12-03", "Telekom Brief", "Brief"), (None, "2020-01-01 Telekom Notiz", "Notiz"),
+        ]:
+            with self.subTest(document_date=document_date):
+                upload_id = self.upload_to(detail.encode(), inbox=True, filename="scan.txt")
+                self.process(upload_id, facts=facts_answer(document_date=document_date, filename=proposed))
+                day = document_date or self.store.get(UUID(upload_id))["created_at"].date().isoformat()
+                self.assertEqual(self.document_of(upload_id)["filename"], f"{day} Telekom {detail}.txt")
+
     def test_the_chosen_library_is_final_and_photos_keep_their_names(self):
         # Whatever an image shows, it stays in the library it was uploaded to.
         receipt = self.upload_to(image("red"), library="photos", inbox=True, filename="IMG_3.png")
@@ -301,7 +322,7 @@ class LibraryTests(ApiTestCase):
         self.process(photo, facts=facts_answer(filename="Wiese"), vision=MEADOW_PAGE)
         self.assertEqual(
             [(item["library"], item["filename"]) for item in map(self.document_of, (receipt, photo))],
-            [("photos", "IMG_3.png"), ("documents", "Wiese.png")],
+            [("photos", "IMG_3.png"), ("documents", "2024-12-03 Wiese.png")],
         )
 
     def test_photos_are_always_in_one_photo_folder(self):
@@ -319,6 +340,8 @@ class LibraryTests(ApiTestCase):
             filename="IMG_1.jpg",
         )
         self.process(placed)
+        # The facts model learns when a photo was taken from its own metadata.
+        self.assertIn("Taken: 2024-08-14 10:00", self.models.calls_for(PhotoFactsAnswer)[-1].prompt)
         dated = self.upload_to(
             image("red", captured="2024:08:20 10:00:00", format="JPEG"), library="photos", inbox=True,
             filename="IMG_2.jpg",
@@ -540,7 +563,7 @@ class LibraryTests(ApiTestCase):
         self.assertEqual(paths[child], "Fahrzeuge/Versicherung")
         with self.pool.connection() as connection:
             jobs = {row["id"] for row in connection.execute("SELECT id FROM jobs").fetchall()}
-        self.assertEqual(jobs, {MATCH_LIBRARY_JOB_ID})
+        self.assertEqual(jobs, {match_library_job_id(self.tenant_id)})
         moved = self.client.patch(f"/api/folders/{child}", json={"parent_id": None}, headers=TESTER)
         self.assertEqual(moved.json()["path"], "Versicherung")
 
@@ -639,7 +662,7 @@ class LibraryTests(ApiTestCase):
                 ([UUID(item["id"]) for item in documents],),
             )
         queue = JobQueue(self.pool, lease_seconds=60)
-        library = Job(MATCH_LIBRARY_JOB_ID, MATCH_LIBRARY, {}, 1, 3, uuid4(), LIBRARY_PRIORITY)
+        library = Job(match_library_job_id(self.tenant_id), MATCH_LIBRARY, {}, 1, 3, uuid4(), LIBRARY_PRIORITY)
         self.upload_to(b"Neu")
         self.script(folders=["Versicherungen"])
         self.models.reset()
@@ -649,10 +672,10 @@ class LibraryTests(ApiTestCase):
         self.assertEqual(len(self.models.calls_for(matching.MatchAnswer)), 1)
         upload = queue.claim()
         assert upload is not None
-        self.assertNotEqual(upload.id, MATCH_LIBRARY_JOB_ID)
+        self.assertNotEqual(upload.id, match_library_job_id(self.tenant_id))
         with self.pool.connection() as connection:
             rerun = connection.execute(
-                "SELECT status FROM jobs WHERE id = %s", (MATCH_LIBRARY_JOB_ID,),
+                "SELECT status FROM jobs WHERE id = %s", (match_library_job_id(self.tenant_id),),
             ).fetchone()
         self.assertEqual(rerun, {"status": "queued"})
         result = JobHandlers(self.runner, queue)(library, lambda _connection: True)

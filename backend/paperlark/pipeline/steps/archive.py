@@ -1,4 +1,4 @@
-"""Step 2 of both pipelines: hash the bytes and store them unchanged in the shared hash archive.
+"""Step 2 of both pipelines: hash the bytes and store them unchanged in the tenant's hash archive.
 
 Once the archived original is stored and committed, the incoming file is removed.
 """
@@ -67,7 +67,7 @@ class HashAndStoreOriginal(Step[Validated, Archived]):
             content = input.archived
             stored = StoredOriginal(content.sha256, Path(content.archive_path), content.size_bytes, True)
             return Archived(input, stored)
-        stored = archive_upload(context.settings.data_dir, context.upload, input.extension)
+        stored = archive_upload(context.data_dir, context.upload, input.extension)
         return Archived(input, stored)
 
     def save(self, connection: Connection[Row], context: StepContext, output: Archived) -> StepRun:
@@ -76,7 +76,7 @@ class HashAndStoreOriginal(Step[Validated, Archived]):
             """
             INSERT INTO contents (id, sha256, size_bytes, format, mime_type, archive_path)
             VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (sha256) DO UPDATE SET updated_at = now()
+            ON CONFLICT (tenant_id, sha256) DO UPDATE SET updated_at = now()
             RETURNING id
             """,
             (

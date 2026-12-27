@@ -5,7 +5,8 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATA_DIRECTORIES = ("archive", "failed", "uploads")
+# Each tenant's archive, incoming, and failed files.
+DATA_DIRECTORIES = ("tenants",)
 
 # The whole schema goes; the API recreates it from the migration when it starts.
 RESET_SQL = """

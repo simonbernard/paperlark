@@ -7,6 +7,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from paperlark.db.tenancy import TenantPool
 
 DEFAULT_MAX_ATTEMPTS = 3
 # Every way a run ends: a coalesced job asked to run again is queued anew instead.
@@ -22,7 +23,7 @@ def enqueue(
     connection: Connection, kind: str, payload: dict[str, Any], job_id: UUID | None = None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS, priority: int = 0,
 ) -> UUID:
-    """Add a job within the caller's transaction; an existing job ID is kept."""
+    """Add a job of the connection's tenant within the caller's transaction; an existing job ID is kept."""
     job_id = job_id or uuid4()
     connection.execute(
         """
@@ -72,11 +73,14 @@ class Job:
     max_attempts: int
     lease_token: UUID
     priority: int = 0
+    tenant_id: UUID | None = None
 
 
 class JobQueue:
+    """Jobs of every tenant with the plain pool (the worker), of one tenant with a `TenantPool`."""
+
     def __init__(
-        self, pool: ConnectionPool, lease_seconds: int, default_max_attempts: int = 3
+        self, pool: ConnectionPool | TenantPool, lease_seconds: int, default_max_attempts: int = 3
     ) -> None:
         self.pool = pool
         self.lease_seconds = lease_seconds
@@ -129,7 +133,7 @@ class JobQueue:
                     updated_at = now()
                 FROM candidate WHERE job.id = candidate.id
                 RETURNING job.id, job.kind, job.payload, job.attempts, job.max_attempts,
-                    job.priority
+                    job.priority, job.tenant_id
                 """,
                 (token, self.lease_seconds),
             ).fetchone()
@@ -143,6 +147,7 @@ class JobQueue:
             max_attempts=row["max_attempts"],
             lease_token=token,
             priority=row["priority"],
+            tenant_id=row["tenant_id"],
         )
 
     def waiting_above(self, priority: int) -> bool:

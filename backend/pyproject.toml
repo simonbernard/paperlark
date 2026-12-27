@@ -1,7 +1,7 @@
 [project]
 name = "paperlark"
 version = "0.0.1"
-description = "KI-gestütztes Dokumenten- und Fotoarchiv für zu Hause"
+description = "AI-assisted document and photo archive for the home"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
@@ -36,4 +36,5 @@ testpaths = ["tests"]
 pythonpath = ["tests", ".."]
 markers = [
     "model: calls the configured models; runs only with PAPERLARK_MODEL_TESTS=1",
+    "corpus: runs tests/files through the pipeline with the configured models; PAPERLARK_CORPUS_TESTS=1",
 ]

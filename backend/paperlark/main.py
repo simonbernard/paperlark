@@ -13,6 +13,7 @@ from paperlark.api.sync import router as sync_router
 from paperlark.api.uploads import router as uploads_router
 from paperlark.core.config import Settings
 from paperlark.core.logging import configure_logging
+from paperlark.db import tenancy
 from paperlark.db.migrations import migrate
 from paperlark.db.pool import create_pool
 
@@ -26,6 +27,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     pool.open(wait=True, timeout=10)
     app.state.pool = pool
     app.state.settings = settings
+    app.state.tenant_id = (
+        tenancy.ensure(pool, settings.dev_tenant, settings.data_dir)
+        if settings.dev_api_enabled else None
+    )
     try:
         yield
     finally:

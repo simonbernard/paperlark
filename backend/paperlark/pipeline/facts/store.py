@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,8 @@ from paperlark.pipeline.store import Row, require_content
 from paperlark.pipeline.types import Library
 
 MAX_TAGS = 100
+# A tag the prompt offers for reuse: one used once may be a slip, and would spread.
+MIN_TAG_USES = 2
 
 
 def load_input(connection: Connection[Row], run_id: UUID, library: Library) -> FactsInput:
@@ -26,7 +29,7 @@ def load_input(connection: Connection[Row], run_id: UUID, library: Library) -> F
         raise ValueError("Read the content before extracting facts")
     keys = connection.execute(
         """
-        SELECT key, value_type, description FROM attribute_keys
+        SELECT key, value_type, description, builtin FROM attribute_keys
         WHERE NOT key = ANY(%s) ORDER BY builtin DESC, key
         """,
         (list(CORE_KEYS),),
@@ -35,18 +38,31 @@ def load_input(connection: Connection[Row], run_id: UUID, library: Library) -> F
         """
         SELECT t.tag FROM analysis_tags AS t JOIN documents AS d ON d.analysis_id = t.analysis_id
         WHERE d.library = %s AND d.deleted_at IS NULL
-        GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT %s
+        GROUP BY t.tag HAVING count(DISTINCT d.id) >= %s
+        ORDER BY count(*) DESC, t.tag LIMIT %s
         """,
-        (library, MAX_TAGS),
+        (library, MIN_TAG_USES, MAX_TAGS),
     ).fetchall()
     return FactsInput(
         language=settings["language"] if settings else "de",
         profile=settings["profile"] if settings else "",
         pages=pages,
-        keys=tuple(AttributeKey(row["key"], row["value_type"], row["description"]) for row in keys),
+        keys=tuple(
+            AttributeKey(row["key"], row["value_type"], row["description"], row["builtin"])
+            for row in keys
+        ),
         tags=tuple(row["tag"] for row in tags),
         extension=PurePosixPath(content.archive_path).suffix,
+        captured_at=content.captured_at,
+        position=position(content.technical),
     )
+
+
+def position(technical: Mapping[str, Any] | None) -> tuple[float, float] | None:
+    gps = (technical or {}).get("gps")
+    if not isinstance(gps, dict):
+        return None
+    return float(gps["latitude"]), float(gps["longitude"])
 
 
 def load_facts(connection: Connection[Row], run_id: UUID) -> dict[str, Any]:
@@ -88,7 +104,7 @@ def save_facts(
         connection.execute(
             """
             INSERT INTO attribute_keys (key, value_type, description, labels)
-            VALUES (%s, %s, %s, %s) ON CONFLICT (key) DO NOTHING
+            VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id, key) DO NOTHING
             """,
             (key["key"], key["value_type"], key["description"], Jsonb(key["labels"])),
         )

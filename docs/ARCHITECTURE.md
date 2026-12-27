@@ -1,658 +1,673 @@
-# Architektur: Paperlark
+# Architecture: Paperlark
 
-> Architekturentwurf für ein KI-gestütztes Dokumenten- und Fotoarchiv zu Hause.
-> Der Abschnitt „Aktueller Stand“ beschreibt Implementiertes; alle weiteren
-> Abschnitte beschreiben das Ziel oder ausdrücklich offene Entscheidungen.
-> Den Ablauf der Dateiverarbeitung beschreibt [PIPELINE.md](PIPELINE.md) Schritt für Schritt.
+> Architecture draft for an AI-assisted home archive of documents and photos.
+> The section "Current state" describes what is implemented; all other
+> sections describe the target or explicitly open decisions.
+> [PIPELINE.md](PIPELINE.md) describes file processing step by step.
 
-## 1. Ziel und Grundsätze
+## 1. Goals and principles
 
-Dokumente und Fotos gelangen per Web-Upload oder über eine
-plattformübergreifende App (macOS, Windows, Linux) in die
-Hintergrundverarbeitung und werden indiziert und durchsuchbar. Die App
-synchronisiert einen lokalen Ordner und bietet eine Schnellsuche per globalem
-Tastenkürzel. Die Ordnerstruktur gehört dem Nutzer; Paperlark füllt seine
-Ordner selbstständig, ohne eine eigene Struktur vorzugeben (Abschnitt 6).
-Fotos liegen in einer nach Datum geordneten Mediathek. Volltext- und
-Bedeutungssuche sowie Fragen mit überprüfbaren Quellen sind vorgesehen.
+Documents and photos enter background processing through web upload or a
+cross-platform app (macOS, Windows, Linux) and are indexed and made
+searchable. The app synchronizes a local folder and offers quick search via a
+global keyboard shortcut. The folder structure belongs to the user; Paperlark
+fills the user's folders on its own without imposing a structure of its own
+(section 6). Photos live in a media library ordered by date. Full-text and
+semantic search as well as questions with verifiable sources are planned.
 
-- **Zuhause zuerst:** Docker Compose, PostgreSQL und optional lokale Modelle;
-  keine verpflichtende externe Suche oder zusätzliche Queue.
-- **Originalbytes erhalten:** Im Hash-Archiv gespeicherte Inhalte sind
-  unveränderlich. Eingänge werden erst nach erfolgreicher, überprüfter
-  Archivierung aus dem Upload-Bereich entfernt. Eine Nutzerbearbeitung ersetzt den
-  aktuellen Inhalt; Versionshistorie ist nicht vorgesehen.
-- **Generisch erfassen, später spezifisch suchen:** Die Indizierung soll keine
-  vollständige Liste zukünftiger Fragen oder Kategorien voraussetzen.
-- **Ordner sind Fragen:** Der Name eines Ordners beschreibt, was hineingehört.
-  Paperlark ordnet passende Dokumente automatisch zu, auch in mehrere Ordner,
-  und lernt aus dem, was der Nutzer ablegt oder entfernt. Paperlark benennt
-  keine Ordner und gibt keine Taxonomie vor; dadurch entfällt auch jede
-  Übersetzung von Ordnernamen.
-- **Automatisieren, aber nichts Ungeprüftes erfinden:** Jede automatische
-  Zuordnung hat eine Begründung und lässt sich durch Entfernen korrigieren;
-  Fehler und Unsicherheit sind sichtbar.
-- **Reproduzierbarkeit:** Abgeleitete Daten tragen Herkunft und Version und
-  können erneut erzeugt werden. Modellantworten und Dokumentinhalte sind
-  unzuverlässige Eingaben, keine Anweisungen an das System.
-- **Ordner sind keine Zugriffsrechte.** Zugriffsschutz muss separat erfolgen.
+- **Home first:** Docker Compose, PostgreSQL, and optionally local models; no
+  mandatory external search or additional queue.
+- **Preserve original bytes:** Contents stored in the hash archive are
+  immutable. Incoming files are removed from the upload area only after
+  successful, verified archiving. A user edit replaces the current content;
+  version history is not planned.
+- **Capture generically, search specifically later:** Indexing should not
+  require a complete list of future questions or categories.
+- **Folders are questions:** A folder's name describes what belongs in it.
+  Paperlark assigns matching documents automatically, also to several folders,
+  and learns from what the user files or removes. Paperlark does not name
+  folders and imposes no taxonomy; this also removes any need to translate
+  folder names.
+- **Automate, but invent nothing unchecked:** Every automatic assignment has a
+  reason and can be corrected by removing it; errors and uncertainty are
+  visible.
+- **Reproducibility:** Derived data carries provenance and version and can be
+  regenerated. Model responses and document contents are untrusted input, not
+  instructions to the system.
+- **Folders are not access rights.** Access control must be handled
+  separately.
 
-## 2. Aktueller Stand
+## 2. Current state
 
-Der Stand ist ein lokaler Entwicklungsstack, keine produktionsreife,
-authentifizierte Anwendung:
+The current state is a local development stack, not a production-ready,
+authenticated application:
 
-- Compose startet Proxy, FastAPI-App, PostgreSQL und Worker; ein Ollama-Profil
-  ist optional. Der Proxy ist an `localhost` gebunden. API und Worker verwenden
-  dasselbe Backend-Image mit unterschiedlichen Startbefehlen.
-- Die API führt Alembic-Migrationen beim Start aus; der Worker wartet auf das
-  aktuelle Schema. PostgreSQL dient als Job-Queue mit Leases, begrenzten
-  Wiederholungen und Wiederaufnahme.
-- Die frühere Inbox-Fotopipeline ist entfernt; ihre Bildanalyse ist in
-  Stufe 4 der neuen Pipeline aufgegangen. Dateien gelangen nur noch über den
-  Upload ins System.
-- Die einfache Oberfläche lädt Dateien hoch, zeigt die letzten Uploads mit
-  Zustand und Ablageort, erlaubt zur Entwicklung den Start einzelner Stufen und
-  pflegt die Einstellungen.
-- Suche, selbstfüllende Ordner, die Mediathek nach Datum, die App für
-  Synchronisation und Schnellsuche sowie Authentifizierung sind **noch nicht
-  implementiert**. Das PostgreSQL-Image
-  enthält pgvector; daraus folgt nicht, dass Vektorsuche bereits eingerichtet
-  ist.
-- `POST /api/uploads` speichert begrenzte Uploads dauerhaft unter
-  `data/uploads/<upload-id>/`, registriert die Empfangsreferenz und reiht in
-  derselben Transaktion einen Job ein, den der Worker Stufe für Stufe
-  abarbeitet. Ohne Authentifizierung ist die API standardmäßig deaktiviert
-  (`DEV_API_ENABLED`). Neue Uploads nennen ihre Bibliothek (`library`); ohne
-  Ordner werden sie darin automatisch einsortiert (Inbox), mit `folder` landen
-  sie in diesem bestehenden Ordner; Uploads legen außer Foto-Datumsordnern nie Ordner an. Stufe 1 erkennt und validiert Formate mit begrenzten
-  Strukturprüfungen, persistiert das Ergebnis und verschiebt abgelehnte Uploads
-  unmittelbar und idempotent nach `data/failed/uploads/<upload-id>/`.
-  Stufe 2 speichert unveränderte Originalbytes in der gemeinsamen Hash-Ablage
-  und verwendet geprüfte bytegleiche Originale erneut; danach entfernt sie die
-  Eingangsdatei. Endgültig fehlgeschlagene Uploads wandern nach
-  `data/failed/uploads/`, Reste nach Abstürzen räumt der Worker auf.
-  Stufe 3 liest technische Bild-, PDF- und Textmetadaten und erzeugt begrenzte
-  JPEG- beziehungsweise Klartextvorschauen neben dem Archivoriginal, ohne OCR
-  oder Modellaufrufe. Ab hier trennen sich die Pipelines der beiden
-  Bibliotheken (`pipeline/steps/__init__.py`): Dokumente lesen in Stufe 4
-  Text je Seite (PDF-Textebene direkt, Bilder und PDF-Seiten ohne Textebene
-  über das Vision-Modell, Text und HTML dekodiert), bestimmen in Stufe 5 mit
-  einem Textmodell Dokumentart, Datum, Attribute (darunter den Partner), Tags
-  und einen Dateinamen, werden in Stufe 6 in Ordner, Wurzel oder Inbox
-  registriert und in Stufe 7 den passenden Ordnern zugeordnet (Abschnitt 6).
-  Fotos lässt Stufe 4 vom Vision-Modell beschreiben, Stufe 5 bestimmt
-  Attribute und Tags mit eigenem Prompt, Stufe 6 legt sie im Fotoordner oder
-  Datumsordner an. Beide betten zuletzt Textabschnitte je Seite für die
-  Bedeutungssuche ein. Jede Stufe ist eine Klasse mit Laden, Verarbeitung ohne
-  Datenbank und Speichern; ein gemeinsamer Runner (`pipeline/runner.py`)
-  führt die Pipeline der Bibliothek eines Laufs aus, verlangt erledigte
-  Vorgänger, sperrt je Lauf und Inhalt und protokolliert Fehler.
-  Formatspezifisches liegt in einer Registry unter `pipeline/formats/`
-  (`image.py`, `pdf.py`, `text.py`). Ergebnisse liegen im Datenmodell aus
-  Abschnitt 4.3, nicht in JSON-Sidecars. Jeder Lauf wertet neu aus; nichts
-  wird zwischen bytegleichen Uploads geteilt außer Original und technischen
-  Daten. Verschiebt der Nutzer ein Dokument in die andere Bibliothek, wertet
-  ein Lauf ihrer Pipeline es neu aus. Der Worker führt alle Stufen als Job aus; Ordner-
-  änderungen lösen einen Abgleichjob aus, der Uploads den Vortritt lässt. Ordner-, Dokument-, Mediathek-,
-  Snapshot- und Änderungsfeed-APIs sind vorhanden; die Sync-App noch nicht.
+- Compose starts proxy, FastAPI app, PostgreSQL, and worker; an Ollama profile
+  is optional. The proxy is bound to `localhost`. API and worker use the same
+  backend image with different start commands.
+- The API runs Alembic migrations at startup; the worker waits for the
+  current schema. PostgreSQL serves as job queue with leases, limited retries,
+  and resumption.
+- One installation hosts several tenants, each with a separate library (for
+  example one per family); PostgreSQL row-level security and separate data
+  directories keep them apart (section 4.3). Authentication does not exist
+  yet: until it does, the dev API serves one tenant chosen by `DEV_TENANT`
+  (default `default`), which is created at API start. Further tenants are
+  created with `python -m paperlark.tenants create SLUG [--name NAME]` and
+  listed with `python -m paperlark.tenants list` (run in the app container).
+  Users and login come with authentication.
+- The former inbox photo pipeline has been removed; its image analysis became
+  step 4 of the new pipeline. Files now enter the system only through upload.
+- The simple UI uploads files, shows the latest uploads with state and
+  location, allows starting individual steps for development, and maintains
+  the settings.
+- Search, self-filling folders, the media library by date, the app for
+  synchronization and quick search, and authentication are **not yet
+  implemented**. The PostgreSQL image
+  includes pgvector; this does not mean that vector search is already set up.
+- `POST /api/uploads` stores size-limited uploads durably under
+  `data/tenants/<tenant-id>/uploads/<upload-id>/`, registers the receipt
+  reference, and enqueues, in the same transaction, a job that the worker
+  processes step by step. Without authentication the API is disabled by
+  default (`DEV_API_ENABLED`). New uploads name their library (`library`);
+  without a folder they are sorted into it automatically (inbox), with
+  `folder` they go into that existing folder; uploads never create folders
+  except photo date folders. Step 1 detects and validates formats with
+  limited structural checks, persists the result, and moves rejected uploads
+  immediately and idempotently to
+  `data/tenants/<tenant-id>/failed/uploads/<upload-id>/`.
+  Step 2 stores unchanged original bytes in the tenant's hash store and reuses
+  verified byte-identical originals; afterwards it removes the incoming file.
+  Permanently failed uploads move to `data/tenants/<tenant-id>/failed/uploads/`;
+  the worker cleans up leftovers after crashes.
+  Step 3 reads technical image, PDF, and text metadata and creates limited
+  JPEG or plain-text previews next to the archived original, without OCR or
+  model calls. From here on the pipelines of the two libraries diverge
+  (`pipeline/steps/__init__.py`): documents read text per page in step 4 (PDF
+  text layer directly, images and PDF pages without a text layer via the
+  vision model, text and HTML decoded), determine document type, date,
+  attributes (including the partner), tags, and a file name with a text model
+  in step 5, are registered in a folder, the root, or the inbox in step 6,
+  and are assigned to matching folders in step 7 (section 6).
+  For photos, step 4 has the vision model describe them, step 5 determines
+  attributes and tags with its own prompt, and step 6 places them in the photo
+  folder or date folder. Both finally embed text chunks per page for semantic
+  search. Each step is a class with load, processing without database, and
+  save; a shared runner (`pipeline/runner.py`) executes the pipeline of a
+  run's library, requires completed predecessors, locks per run and content,
+  and records errors.
+  Format-specific code lives in a registry under `pipeline/formats/`
+  (`image.py`, `pdf.py`, `text.py`). Results live in the data model from
+  section 4.3, not in JSON sidecars. Every run analyzes anew; nothing is
+  shared between byte-identical uploads except the original and technical
+  data. If the user moves a document to the other library, a run of that
+  library's pipeline analyzes it anew. The worker executes all steps as jobs;
+  folder changes trigger a matching job that gives uploads precedence. Folder,
+  document, media library, snapshot, and change feed APIs exist; the sync app
+  does not yet.
 
-Details zur lokalen Nutzung stehen in der [README](../README.md).
+Details on local use are in the [README](../README.md).
 
-## 3. Dienste und Datenfluss
+## 3. Services and data flow
 
 ```text
-Web-Upload / später App über API
+Web upload / later app via API
              |
              v
-      Worker + Job-Queue <---- PostgreSQL
+      Worker + job queue <---- PostgreSQL
         |       |                  ^
-        |       +---- Modell(e)    |
+        |       +---- model(s)     |
         v                          |
-      Archiv                  API / Frontend
+      Archive                 API / frontend
 ```
 
-Die API stellt Status, Archiv, Ordner und Suche bereit. Der Worker übernimmt
-langlaufende Verarbeitung, Extraktion, Indexierung und Ordnerabgleich. Teure
-Modellaufrufe laufen außerhalb offener Datenbanktransaktionen.
+The API provides status, archive, folders, and search. The worker handles
+long-running processing, extraction, indexing, and folder matching. Expensive
+model calls run outside open database transactions.
 
-| Dienst | Aufgabe |
+| Service | Responsibility |
 |---|---|
-| `proxy` | lokale Oberfläche und Weiterleitung an die API |
-| `app` | FastAPI, Migrationen und fachliche Schnittstellen |
-| `worker` | Quelladapter, Pipeline und Hintergrundjobs |
-| `db` | PostgreSQL, Job-Queue und künftige Fachdaten und Suchindizes |
-| `ollama-cpu` | optionales lokales Modell |
+| `proxy` | local UI and forwarding to the API |
+| `app` | FastAPI, migrations, and domain interfaces |
+| `worker` | source adapters, pipeline, and background jobs |
+| `db` | PostgreSQL, job queue, and future domain data and search indexes |
+| `ollama-cpu` | optional local model |
 
-Der Web-Upload stellt Dateien in die Hintergrundverarbeitung; sie ist bis zur
-Authentifizierung nur lokal freigeschaltet. Die plattformübergreifende App
-soll später einen lokalen Ordner über die API synchronisieren (Abschnitt 6.4).
-WebDAV ist nicht vorgesehen. Öffentlicher oder geteilter Zugriff setzt
-Authentifizierung, Rechte und einen geeigneten sicheren Transport voraus.
+Web upload puts files into background processing; until authentication exists
+it is enabled only locally. The cross-platform app is later to synchronize a
+local folder through the API (section 6.4). WebDAV is not planned. Public or
+shared access requires authentication, permissions, and a suitable secure
+transport.
 
-Welche lokale Aktion der App welche Serveroperation auslöst, beschreibt
-Abschnitt 6.4. Snapshot und Änderungsfeed sind vorhanden; Regeln für
-Offline-Änderungen und ein Idempotenzvertrag für wiederholte Anfragen sind
-mit der App noch zu entwerfen.
+Section 6.4 describes which local action of the app triggers which server
+operation. Snapshot and change feed exist; rules for offline changes and an
+idempotency contract for repeated requests remain to be designed together
+with the app.
 
-## 4. Ablage und Datenmodell
+## 4. Storage and data model
 
-### 4.1 Physisches Archiv
+### 4.1 Physical archive
 
 ```text
 data/
-├── uploads/               abgeschlossene Uploads, bis zur Archivierung
-│   └── .locks/            256 gemeinsame Sperrdateien je Upload-ID-Präfix
-├── archive/
-│   ├── ab/                erste zwei Hex-Zeichen des Inhalts-Hash
-│   │   ├── ab<rest>.original.pdf
-│   │   └── ab<rest>.technical-preview.jpg
-│   └── cd/
-│       ├── cd<rest>.original.txt
-│       └── cd<rest>.technical-preview.txt
-└── failed/uploads/        abgewiesene und endgültig fehlgeschlagene Uploads
+└── tenants/
+    └── <tenant-id>/           one directory per tenant
+        ├── uploads/           completed uploads, until archived
+        │   └── .locks/        256 shared lock files per upload ID prefix
+        ├── archive/
+        │   ├── ab/            first two hex characters of the content hash
+        │   │   ├── ab<rest>.original.pdf
+        │   │   └── ab<rest>.technical-preview.jpg
+        │   └── cd/
+        │       ├── cd<rest>.original.txt
+        │       └── cd<rest>.technical-preview.txt
+        └── failed/uploads/    rejected and permanently failed uploads
 ```
 
-`ab<rest>` und `cd<rest>` stehen für den jeweils vollständigen SHA-256-Hash
-der Originalbytes. Fotos und Dokumente teilen sich denselben Speicher; der
-Pfad enthält weder Dateikategorie, Datum, Person, Firma noch ein fachliches
-Thema. Die ersten zwei Hash-Zeichen ergeben 256 technische Verzeichnisse.
-Die Archiv-Endung und die vorhandenen abgeleiteten Dateien hängen vom erkannten
-Format beziehungsweise der Verarbeitung ab; eine Vorschau ist nicht für jede
-Datei vorhanden. Der ursprüngliche Name einschließlich Endung steht in den
-Metadaten.
+`ab<rest>` and `cd<rest>` stand for the respective full SHA-256 hash of the
+original bytes. Photos and documents share the same store; the path contains
+neither file category, date, person, company, nor a subject. The first two
+hash characters yield 256 technical directories. Each tenant has its own
+directory; archive paths in the database are relative to it. The archive
+extension and the derived files present depend on the detected format and on
+processing; not every file has a preview. The original name including
+extension is stored in the metadata.
 
-Der Hash ist nicht die Identität des logischen Dateieintrags. Das heutige
-Modell speichert den Hash direkt am Dateieintrag; künftig sollen logische
-Einträge und inhaltsadressierte Objekte getrennt werden. So können bytegleiche
-Originale denselben gespeicherten Inhalt nutzen, ohne fachliche Zuordnungen
-oder Eingangsvorgänge zu verlieren. Wird eine bekannte lokale Datei bearbeitet,
-bleibt ihr Eintrag bestehen und verweist nach sicherer Übernahme auf den neuen
-Inhalt. Eine Versionshistorie ist nicht vorgesehen; alte Inhalte dürfen erst
-bereinigt werden, wenn sie nicht mehr benötigt oder anderweitig referenziert
-werden. Kollisionen und abweichende vorhandene Inhalte dürfen nicht
-überschrieben werden.
+The hash is not the identity of the logical file entry. The current model
+stores the hash directly on the file entry; in the future, logical entries
+and content-addressed objects are to be separated. Byte-identical originals
+can then use the same stored content without losing domain assignments or
+receipt records. If a known local file is edited, its entry remains and, after
+safe acceptance, points to the new content. Version history is not planned;
+old contents may be cleaned up only once they are no longer needed or
+referenced elsewhere. Collisions and differing existing contents must not be
+overwritten.
 
-Archivierung und Wiederaufnahme müssen gegen Abstürze, doppelte Jobs und
-Änderungen an Eingangsdateien abgesichert sein. Sidecars sichern die zur
-Wiederherstellung nötigen Metadaten; der genaue Wiederherstellungsvertrag ist
-vor seiner Implementierung festzulegen. Das Eingangsdatum und, soweit bekannt,
-das Dokument- oder Aufnahmedatum werden als Metadaten gespeichert und können
-für Suche und virtuelle Sichten dienen, bestimmen aber nicht den physischen
-Pfad.
+Archiving and resumption must be safe against crashes, duplicate jobs, and
+changes to incoming files. Sidecars preserve the metadata needed for
+recovery; the exact recovery contract is to be defined before it is
+implemented. The receipt date and, where known, the document or capture date
+are stored as metadata and can serve search and virtual views, but do not
+determine the physical path.
 
-**Bisherige Entwicklungsdaten:** Fotos unter
-`archive/photos/YYYY/YYYY-MM/` beziehungsweise `photos/unknown/` werden nicht
-migriert und erscheinen nicht in der neuen Übersicht. Daten werden deshalb aber
-nicht automatisch gelöscht.
+**Previous development data:** Photos under
+`archive/photos/YYYY/YYYY-MM/` or `photos/unknown/` are not migrated and do
+not appear in the new overview. They are not deleted automatically because of
+this, however.
 
-### 4.2 Ordner, Mitgliedschaften und lokale Projektion
+### 4.2 Folders, memberships, and local projection
 
-Die Ordner des Nutzers und die Zuordnung der Dokumente zu ihnen liegen in der
-Datenbank. Das Hash-Archiv bildet diese Struktur nicht ab. Ein Dokument hat
-keinen einzelnen Hauptablageort, sondern beliebig viele Mitgliedschaften in
-Ordnern; ein Foto liegt in höchstens einem Fotoordner, sonst in seinem
-Datumsordner der Mediathek. Der lokale
-Ordner der App ist eine Projektion dieses Modells: Jede Mitgliedschaft ist
-dort ein Dateiname, mehrere Namen desselben Dokuments sind Hardlinks auf eine
-Datei. Ordner, Mitgliedschaften, Mediathek und Synchronisationsvertrag
-beschreibt Abschnitt 6.
+The user's folders and the assignment of documents to them live in the
+database. The hash archive does not reflect this structure. A document has no
+single primary location but any number of memberships in folders; a photo
+lives in at most one photo folder, otherwise in its date folder of the media
+library. The app's local folder is a projection of this model: each
+membership is a file name there, and several names of the same document are
+hard links to one file. Section 6 describes folders, memberships, media
+library, and the synchronization contract.
 
-### 4.3 Datenmodell
+### 4.3 Data model
 
-Das vollständige Schema steht in einer einzigen Migration
-(`backend/migrations/versions/0001_initial.py`). Bis zur ersten Auslieferung
-gehen Schemaänderungen direkt dorthin; lokale Datenbanken werden mit
-`scripts/reset_dev.py` neu angelegt. Erst danach gelten versionierte,
-rückwärtskompatible Migrationen.
+The complete schema is in a single migration
+(`backend/migrations/versions/0001_initial.py`). Until the first release,
+schema changes go directly there; local databases are recreated with
+`scripts/reset_dev.py`. Only after that do versioned, backward-compatible
+migrations apply.
 
-Leitlinien:
+Guidelines:
 
-- **Inhalt, Auswertung und Dokument sind getrennt.** `contents` steht für
-  eindeutige Originalbytes (SHA-256) mit dem, was sich ohne Modell allein aus
-  ihnen ableitet: technische Daten und Vorschau. Eine Auswertung (`analyses`)
-  ist, was ein Lauf mit der Pipeline seiner Bibliothek daraus liest: Text bzw.
-  Bildbeschreibung, Attribute (einschließlich Partner), Tags und Embeddings.
-  Jeder Lauf wertet neu aus, damit jede Bibliothek eigene Anweisungen haben
-  kann; Auswertungen werden nie geteilt. `documents` ist die Datei, wie
-  Nutzer sie sehen: Ordner, Dateiname, Revision und die aktuelle Auswertung.
-  Bearbeitet jemand eine bekannte Datei, verweist dasselbe Dokument auf neuen
-  Inhalt und dessen neue Auswertung.
-- **Ein Lauf ist ein Pipelinedurchlauf.** Neue Dateien, Änderungen bekannter
-  Dokumente (`target_document_id` mit `expected_revision`) und Verschiebungen
-  in die andere Bibliothek (`origin = 'move'`) sind Läufe in `uploads`;
-  `document_id` nennt das Dokument, das der Lauf angelegt, aktualisiert oder
-  verschoben hat. `step_runs` hält je Stufe Status, Fehler und eine kleine
-  JSONB-Zusammenfassung; Fachdaten zwischen Stufen laufen nie über sie.
-- **Der Upload bestimmt nicht die Auswertung.** Dateiname, Datum und Ziel eines
-  Uploads fließen weder in technische Daten noch in Text oder Fakten. Name,
-  Ort und Aufnahmetag eines Fotos entscheidet die Registrierung
+- **Tenants are isolated in the database.** One installation hosts several
+  tenants (`tenants`), each with its own library. Every tenant-owned table
+  has a `tenant_id` that defaults to `paperlark_tenant()`, the connection
+  setting `paperlark.tenant_id`; PostgreSQL row-level security hides other
+  tenants' rows. Connections act as role `paperlark_app`, which is subject to
+  row-level security, unlike the table owner that runs migrations. Unbound
+  connections see no tenant data, except `jobs`: the worker claims jobs of all
+  tenants on unbound connections and runs each one bound to its tenant
+  (`TenantPool`). Foreign keys between tenant-owned tables include `tenant_id`
+  (composite), because foreign key checks bypass row-level security.
+- **Content, analysis, and document are separate.** `contents` stands for
+  unique original bytes (SHA-256) with what can be derived from them alone
+  without a model: technical data and preview. Contents are deduplicated per
+  tenant (unique `tenant_id`, `sha256`); the same bytes are stored separately
+  for each tenant, so one tenant's archive reveals nothing about another's.
+  An analysis (`analyses`) is what a run reads from them with its library's
+  pipeline: text or image description, attributes (including partner), tags,
+  and embeddings. Every run analyzes anew so that each library can have its
+  own instructions; analyses are never shared. `documents` is the file as
+  users see it: folder, file name, revision, and the current analysis. If
+  someone edits a known file, the same document points to new content and its
+  new analysis.
+- **A run is one pipeline pass.** New files, changes to known documents
+  (`target_document_id` with `expected_revision`), and moves to the other
+  library (`origin = 'move'`) are runs in `uploads`; `document_id` names the
+  document the run created, updated, or moved. `step_runs` holds status,
+  error, and a small JSONB summary per step; domain data between steps never
+  passes through it.
+- **The upload does not determine the analysis.** File name, date, and target
+  of an upload flow neither into technical data nor into text or facts. Name,
+  location, and capture day of a photo are decided by registration
   (`library/placement.py`).
-- **Merkmale und Ordner sind getrennt.** Merkmale des Modells gehören zur
-  Auswertung und ändern sich mit jeder neuen. Ordner und Dateinamen gehören
-  dem Nutzer; Paperlark ändert nur automatische Mitgliedschaften
-  (Abschnitt 6.2).
-- **Text gehört nicht in JSONB.** Seitentext steht in `analysis_pages.text`;
-  eine generierte `tsvector`-Spalte mit GIN-Index ersetzt eine eigene
-  Indexierungsstufe. JSONB bleibt formatabhängigen technischen Daten,
-  Attribut-Bezeichnungen und Stufenzusammenfassungen vorbehalten.
-- Empfänger und Absender werden nicht gesondert gespeichert; sie bleiben im
-  Volltext auffindbar. Partner, Dokumentart, Attribute und Tags dienen Suche,
-  Filtern und dem Abgleich mit Ordnern.
+- **Features and folders are separate.** The model's features belong to the
+  analysis and change with each new one. Folders and file names belong to the
+  user; Paperlark changes only automatic memberships (section 6.2).
+- **Text does not belong in JSONB.** Page text is in `analysis_pages.text`;
+  a generated `tsvector` column with a GIN index replaces a separate indexing
+  step. JSONB is reserved for format-dependent technical data, attribute
+  labels, and step summaries.
+- Recipients and senders are not stored separately; they remain findable in
+  the full text. Partner, document type, attributes, and tags serve search,
+  filtering, and matching against folders.
 
-| Tabelle | Inhalt | Stufe |
+| Table | Contents | Step |
 |---|---|---|
-| `jobs` | PostgreSQL-Job-Queue mit Leases | Infrastruktur |
-| `uploads` | Ein Lauf: Upload oder Verschieben (`origin`), Originalname, Größe, deklarierter MIME-Typ, Bibliothek der Pipeline, Ziel (Ordner, Inbox oder Dokument mit erwarteter Revision), Änderungszeit beim Client, erkanntes Format, Zustand, Verweise auf Inhalt und Dokument | alle |
-| `step_runs` | Status, Fehler und Zusammenfassung je Lauf und Stufe | alle |
-| `settings` | Sprache der Dateinamen und Beschreibung des Eigentümers (optional, eine Zeile) | Einrichtung |
-| `attribute_keys` | Gemeinsamer Wortschatz der Attribute: Key, Typ, Beschreibung, Bezeichnung je Sprache | 5 |
-| `contents` | Hash, Größe, Format, MIME-Typ, Archivpfad, technische Daten, Vorschau, Aufnahmezeit aus den Metadaten | 2–3 |
-| `analyses` | Auswertung eines Laufs (ID = Lauf-ID): Bibliothek, Namensvorschlag (nur Dokumente), Modell und Prompt-Version der Fakten, Embedding-Modell | 4–8 |
-| `analysis_pages` | Text und gegebenenfalls Bildbeschreibung je Seite, Herkunft (`text_layer`, `vision`, `plain`, `html`), Modell, Suchvektor | 4 |
-| `documents` | Bibliothek (`documents`/`photos`), Dateiname, aktueller Inhalt und aktuelle Auswertung, Revision, Inbox-Zustand, Aufnahmetag (Fotos), Fingerabdrücke des letzten Ordnerabgleichs, Löschzeitpunkt | 6 |
-| `folders` | Ordner des Nutzers: Bibliothek (`documents`/`photos`, erbt sich auf Unterordner), Name, Elternordner, Beschreibung | Nutzer |
-| `suggestions` | Vorschläge des letzten Abgleichs je Dokument: bestehender Ordner oder neuer Pfad, Begründung | 7 |
-| `dismissed_folder_paths` | Vom Nutzer verworfene neue Ordnerpfade | Nutzer |
-| `memberships` | Dokument je Ordner: manuell, automatisch oder abgelehnt, Name im Ordner, Begründung | 6–7 |
-| `changes` | Lückenloser Änderungsfeed für Dokumente, Mitgliedschaften und Ordner | alle |
-| `analysis_attributes` | Attribute je Auswertung einschließlich Dokumentart, Datum auf dem Dokument, Betrag und Währung, zusätzlich als Datum oder Zahl | 5 |
-| `analysis_tags` | Tags je Auswertung | 5 |
-| `analysis_chunks` | Textabschnitte je Seite mit Embedding (`vector(1024)`, HNSW-Index für Kosinus) und Modell | letzte |
+| `tenants` | Tenants of the installation: ID, slug, name; each has its own library and data directory | Setup |
+| `jobs` | PostgreSQL job queue with leases | Infrastructure |
+| `uploads` | One run: upload or move (`origin`), original name, size, declared MIME type, library of the pipeline, target (folder, inbox, or document with expected revision), modification time at the client, detected format, state, references to content and document | all |
+| `step_runs` | Status, error, and summary per run and step | all |
+| `settings` | Language of file names and description of the owner (optional, one row per tenant) | Setup |
+| `builtin_attribute_keys` | Built-in attribute keys; a trigger copies them into `attribute_keys` when a tenant is created | Setup |
+| `attribute_keys` | The tenant's attribute vocabulary: key, type, description, label per language; built-in keys plus keys proposed by the model within the tenant | 5 |
+| `contents` | Hash, size, format, MIME type, archive path (relative to the tenant's directory), technical data, preview, capture time from the metadata | 2–3 |
+| `analyses` | Analysis of a run (ID = run ID): library, name suggestion (documents only), model and prompt version of the facts, embedding model | 4–8 |
+| `analysis_pages` | Text and, where applicable, image description per page, origin (`text_layer`, `vision`, `plain`, `html`), model, search vector | 4 |
+| `documents` | Library (`documents`/`photos`), file name, current content and current analysis, revision, inbox state, capture day (photos), fingerprints of the last folder matching, deletion time | 6 |
+| `folders` | The user's folders: library (`documents`/`photos`, inherited by subfolders), name, parent folder, description | User |
+| `suggestions` | Suggestions of the last matching per document: existing folder or new path, reason | 7 |
+| `dismissed_folder_paths` | New folder paths dismissed by the user | User |
+| `memberships` | Document per folder: manual, automatic, or rejected, name in the folder, reason | 6–7 |
+| `changes` | Gapless change feed for documents, memberships, and folders | all |
+| `analysis_attributes` | Attributes per analysis including document type, date on the document, amounts and currency, additionally as date or number | 5 |
+| `analysis_tags` | Tags per analysis | 5 |
+| `analysis_chunks` | Text chunks per page with embedding (`vector(1024)`, HNSW index for cosine) and model | last |
 
-Jede Transaktion, die die Bibliothek ändert, nimmt zuerst eine gemeinsame
-Sperre, damit Einträge im Änderungsfeed in ID-Reihenfolge sichtbar werden.
-Änderungen über die API und Registrierungen fordern den Bibliotheksjob an;
-die Änderungen des Abgleichs selbst nicht, damit er sich nicht selbst neu
-anstößt. Die Übernahme alter Fotodaten ist nicht vorgesehen. Die Datenbank ist
-maßgeblich; Sidecars werden für die neue Pipeline nicht geschrieben, ein
-Wiederherstellungsvertrag ist noch festzulegen.
+Every transaction that changes the library first takes the tenant's shared
+lock (an advisory lock per tenant), so that change feed entries become visible
+in ID order. `changes` IDs increase globally; a tenant's feed skips other
+tenants' IDs. Changes via the API and registrations request the library job,
+one coalesced job per tenant (ID from `match_library_job_id(tenant_id)`); the
+matching's own changes do not, so that it does not retrigger itself. Taking
+over old photo data is not planned. The database is authoritative; sidecars
+are not written for the new pipeline, and a recovery contract is yet to be
+defined.
 
-## 5. Eingang und Verarbeitung
+## 5. Intake and processing
 
-Die neue Pipeline nimmt ausschließlich dauerhaft abgeschlossene API-Uploads
-entgegen, zunächst aus dem Web und später von der App.
-Der Upload-Endpunkt garantiert die vollständige, unveränderliche Bereitstellung;
-die Pipeline benötigt weder Server-Watching noch Stabilitätswartezeit. Bei der
-späteren lokalen Synchronisation dürfen Offline-Quellen und unvollständige
-Scans keine Löschungen auslösen.
+The new pipeline accepts only durably completed API uploads, first from the
+web and later from the app.
+The upload endpoint guarantees complete, immutable delivery; the pipeline
+needs neither server-side watching nor a stability wait. During later local
+synchronization, offline sources and incomplete scans must not trigger
+deletions.
 
-### 5.1 Generische Zielpipeline
+### 5.1 Generic target pipeline
 
-Den Ablauf beider Pipelines beschreibt [PIPELINE.md](PIPELINE.md).
-Kurzfassung: abgeschlossenen Upload annehmen, MIME-Typ und Format erkennen, Inhalt
-prüfen, hashen und im Archiv sichern; anschließend technische Daten,
-Vorschauen und Text abhängig vom Format extrahieren. Ein Modellaufruf liest
-Merkmale (darunter den Partner) und einen Dateinamensvorschlag aus dem Text; danach wird
-das Dokument mit den Ordnern abgeglichen und automatischen Mitgliedschaften
-hinzugefügt oder aus ihnen entfernt (Abschnitt 6.2). Der
-Volltextindex entsteht automatisch aus dem gespeicherten Text;
-optionale Embeddings laufen als eigene Stufe. Nicht anwendbare Stufen werden
-mit Grund übersprungen.
+[PIPELINE.md](PIPELINE.md) describes the flow of both pipelines.
+In short: accept the completed upload, detect MIME type and format, verify
+the content, hash it, and secure it in the archive; then extract technical
+data, previews, and text depending on the format. A model call reads features
+(including the partner) and a file name suggestion from the text; then the
+document is matched against the folders and added to or removed from
+automatic memberships (section 6.2). The full-text index is created
+automatically from the stored text; optional embeddings run as a separate
+step. Inapplicable steps are skipped with a reason.
 
-Import, Eingabestand, Stufenausführung und technischer Job besitzen getrennte
-Zustände. Wiederholungen und verlorene Leases dürfen keine überholten
-Ergebnisse übernehmen. Bei einer Bearbeitung bleibt dasselbe Dokument
-bestehen; die Pipeline läuft für den neuen Inhalt erneut, weil er sich
-grundlegend geändert haben kann. Name und manuelle Ordner bleiben erhalten.
-Identische Eingänge teilen nur Original und technische Daten; jeder Lauf
-wertet neu aus. Eine verbesserte OCR oder ein Modellwechsel erfordert einen
-neuen Lauf; eine gezielte Neuverarbeitung gibt es noch nicht.
+Import, input state, step execution, and technical job have separate states.
+Retries and lost leases must not take over outdated results. On an edit the
+same document remains; the pipeline runs again for the new content because it
+may have changed fundamentally. Name and manual folders are kept. Identical
+inputs share only the original and technical data; every run analyzes anew.
+Improved OCR or a model change requires a new run; targeted reprocessing does
+not exist yet.
 
-Angenommen werden PDF, die gängigen Bildformate sowie Text und HTML, mit
-höchstens 50 MiB je Upload, 200 PDF-Seiten und 32 Megapixeln je Bild. Weitere
-Formate werden erst mit funktionierendem Extraktor und Tests freigegeben,
-geplant in dieser Reihenfolge: OOXML und OpenDocument (DOCX, XLSX, PPTX, ODT,
-ODS, ODP) sowie XRechnung und ZUGFeRD/Factur-X (eingebettetes Rechnungs-XML
-strukturiert gelesen), danach ältere Office-Formate, RTF und Apple iWork.
-Parser und Konverter sollen isoliert laufen und nie Makros, Skripte oder
-externe Referenzen ausführen. E-Mails mit Anhängen und allgemeine Archivdateien sollen nach
-sicherer Erkennung unmittelbar unverändert nach `failed` gelangen, ohne
-Modellaufruf oder ausgeschöpfte Retries. ZIP-basierte Dokumentformate und
-eingebettetes ZUGFeRD-Rechnungs-XML sind davon zu unterscheiden. Der
-Stufe 1 setzt dies bereits um.
+Accepted are PDF, the common image formats, and text and HTML, with at most
+50 MiB per upload, 200 pages per PDF or TIFF, and 210 megapixels per image or page. Further formats
+are enabled only with a working extractor and tests, planned in this order:
+OOXML and OpenDocument (DOCX, XLSX, PPTX, ODT, ODS, ODP) as well as XRechnung
+and ZUGFeRD/Factur-X (embedded invoice XML read in structured form), then
+older Office formats, RTF, and Apple iWork.
+Parsers and converters should run isolated and never execute macros, scripts,
+or external references. Emails with attachments and general archive files
+should, after safe detection, go unchanged directly to `failed`, without a
+model call or exhausted retries. ZIP-based document formats and embedded
+ZUGFeRD invoice XML are to be distinguished from these. Step 1 already
+implements this.
 
-### 5.2 Fotos
+### 5.2 Photos
 
-Fotos durchlaufen eine eigene Pipeline. Weitere Fotometadaten, separate OCR, Ortsauflösung,
-Beinahe-Duplikate und Bild-Embeddings sind mögliche spätere Erweiterungen, nicht
-Bestandteil der heutigen Beschreibung. Die JPEG-Vorschau ist abgeleitet; das
-Original bleibt unverändert.
+Photos go through their own pipeline. Further photo metadata, separate OCR,
+location resolution, near-duplicates, and image embeddings are possible later
+extensions, not part of the current description. The JPEG preview is derived;
+the original remains unchanged.
 
-Die Mediathek nimmt nur Bilder. Stufe 4 (`describe_photo`) übergibt dem
-Vision-Modell das erste Bild, EXIF-korrigiert und höchstens 2048 Pixel groß,
-in einem einzigen Aufruf mit einem Foto-Prompt. Er liefert eine Beschreibung
-(Motiv, Szene, Ort, Menschen nur nach ihrem Tun) und sichtbaren Text; beides
-steht in `analysis_pages` und ist durchsuchbar. Stufe 5
-(`extract_photo_facts`) bestimmt daraus mit eigenem Prompt Attribute und Tags,
-ohne Dokumentart, Datum oder Namensvorschlag. Das Modell kann Text übersehen
-oder falsch wiedergeben; eine Qualitätsprüfung ist nicht implementiert. Ein
-Bild in der Dokumentbibliothek liest dagegen die Dokumentpipeline als Seite.
+The media library accepts only images. Step 4 (`describe_photo`) passes the
+first image to the vision model, EXIF-corrected and at most 2048 pixels, in a
+single call with a photo prompt. It returns a description (subject, scene,
+place, people only by what they are doing) and visible text; both are stored
+in `analysis_pages` and are searchable. Step 5 (`extract_photo_facts`)
+determines attributes and tags from them with its own prompt, without
+document type, date, or name suggestion. The model may miss or misrender text;
+a quality check is not implemented. An image in the document library, by
+contrast, is read by the document pipeline as a page.
 
-## 6. Selbstfüllende Ordner und Mediathek
+## 6. Self-filling folders and media library
 
-### 6.1 Merkmale
+### 6.1 Features
 
-Paperlark lässt das Modell keine Ordnerstruktur entwerfen; das war mit kleinen
-Modellen unzuverlässig. Stattdessen liest es Merkmale aus dem Dokument, die
-sich zuverlässig erkennen lassen:
+Paperlark does not let the model design a folder structure; with small models
+that was unreliable. Instead it reads features from the document that can be
+recognized reliably:
 
-- **Partner:** die andere Partei, nicht der Eigentümer, als gewöhnliches
-  Attribut `partner`. Kunde oder Lieferant spielt keine Rolle. Abweichende
-  Schreibweisen werden nicht zusammengeführt; Ordnerabgleich und Suche
-  vergleichen über das Modell.
-- **Dokumentart und Datum** als Pflichtfelder der Antwort (die Dokumentart aus
-  einer festen Liste), gespeichert wie alle anderen Attribute. Betrag und
-  Währung sind gewöhnliche Attribute; ein Betrag ohne gültige Währung wird
-  nicht übernommen.
-- **Attribute** als Key-Value-Paare mit kontrolliertem Wortschatz: Das Modell
-  sieht alle Keys mit Beschreibung und verwendet sie wieder; neue Keys legt es
-  nur mit Beschreibung, Typ und Bezeichnung je Sprache an.
-- **Tags** für Themen über Partner hinweg, etwa ein Projekt oder ein Ereignis.
+- **Partner:** the other party, not the owner, as the ordinary attribute
+  `partner`. Whether customer or supplier does not matter. Differing spellings
+  are not merged; folder matching and search compare via the model.
+- **Document type and date** as required fields of the response (document type
+  from a fixed list), stored like all other attributes. Amounts (gross, net,
+  tax) and currency are ordinary attributes; a currency without an amount is
+  not taken over.
+- **Attributes** as key-value pairs with a controlled vocabulary: the model
+  sees all keys with description and reuses them, Paperlark's standard keys
+  first and those added for earlier documents only as a second choice; it creates new keys only
+  with description, type, and label per language. The vocabulary is per
+  tenant: each tenant starts with the built-in keys, and keys the model
+  proposes stay within the tenant.
+- **Tags** for topics across partners, such as a project or an event.
 
-Merkmale dienen Suche, Filtern und dem Abgleich mit Ordnern; sie bestimmen
-keinen festen Ablageort. `settings.language` bestimmt die Sprache von
-Dateinamensvorschlägen und Tags, `settings.profile` beschreibt frei, wem das
-Archiv gehört. Beides ist optional. Eigennamen von Partnern werden nicht
-übersetzt; Attribut-Keys haben Bezeichnungen je Sprache, Dokumentarten
-übersetzt das Frontend.
+Features serve search, filtering, and matching against folders; they do not
+determine a fixed location. `settings.language` determines the language of
+file name suggestions and tags, `settings.profile` freely describes whom the
+archive belongs to; it helps with documents (who is the partner) but is not
+given for photos, where models pinned family names on strangers. Both are
+optional and set per tenant. Proper names of
+partners are not translated; attribute keys have labels per language, and the
+frontend translates document types.
 
-### 6.2 Ordner sind Fragen
+### 6.2 Folders are questions
 
-Die Ordnerstruktur gehört dem Nutzer. Er legt Ordner an, benennt und
-verschachtelt sie, in seiner Sprache. Paperlark benennt keine Ordner und
-kennt keine vorgegebene Taxonomie.
+The folder structure belongs to the user. The user creates, names, and nests
+folders, in their own language. Paperlark names no folders and knows no
+predefined taxonomy.
 
-- **Name als Definition:** Der Name eines Ordners, optional ergänzt um eine
-  Beschreibung, legt fest, was hineingehört, etwa `Auto`, `Steuer 2024` oder
-  `Kinder Schule`. Ein neuer Ordner füllt sich mit passenden Dokumenten aus
-  dem Archiv; neue Dokumente kommen automatisch hinzu.
-- **Mehrere Ordner je Dokument:** Eine Kfz-Versicherungsrechnung kann
-  zugleich in `Auto`, `Versicherungen` und `Steuer 2024` liegen. Jede
-  Mitgliedschaft ist *manuell* (der Nutzer hat die Datei dort abgelegt),
-  *automatisch* (Paperlark hat sie zugeordnet) oder *abgelehnt* (der Nutzer
-  hat sie dort entfernt).
-- **Lernen aus Nutzeraktionen:** Manuelle Mitglieder sind positive,
-  abgelehnte negative Beispiele des Ordners. Eine abgelehnte Mitgliedschaft
-  wird nie wieder automatisch angelegt. Aus den manuellen Mitgliedern leitet
-  Paperlark ein Ordnerprofil ab (Abschnitt 6.5).
-- **Konsistent in beide Richtungen:** Paperlark fügt automatische
-  Mitgliedschaften hinzu und entfernt sie wieder, wenn ein Dokument nach einer
-  Inhaltsänderung oder ein Ordner nach einer Umbenennung nicht mehr passt.
-  Manuelle und abgelehnte Mitgliedschaften ändert Paperlark nie. Das
-  automatische Entfernen kann später per Einstellung abschaltbar werden.
-- **Abgleich:** Ein Modellaufruf erhält Kurzfassung und Merkmale des
-  Dokuments sowie alle Ordnerpfade mit Beschreibung, Profil und einigen
-  Beispiel-Dateinamen. Das Modell nennt passende Ordner mit Begründung und
-  unterscheidet „passt sicher“ von „könnte passen“ (Abschnitt 6.5). Neue und
-  geänderte Dokumente werden so am Ende der Dokumentpipeline abgeglichen;
-  nach neuen, umbenannten und verschobenen Ordnern gleicht ein Job alle
-  Dokumente erneut ab (Abschnitt 6.5). Embedding-Vorfilter für sehr große Archive
-  sind möglich, aber nicht vorgesehen, solange ein Aufruf alle Ordner sieht.
-- **Unterster Treffer:** Der Pfad gibt einem Unterordner seine Bedeutung
-  (`Auto/Versicherung`). Wählt das Modell `Auto` und `Auto/Versicherung`,
-  wird nur der unterste Ordner des Zweigs Mitglied; mehrere Zweige bleiben
-  möglich.
-- **Wurzel als Wartebereich:** Ein Dokument ohne Ordnermitgliedschaft liegt
-  in der Wurzel des Dokumentbereichs. Passt es zu einem bestehenden oder
-  später angelegten Ordner, wird es dort automatisch Mitglied und verlässt die
-  Wurzel; verliert es seine letzte automatische Mitgliedschaft, fällt es in die
-  Wurzel zurück. Einen Ordner „Unsortiert“ gibt es nicht.
-- **Inbox:** Dokumentbereich und Mediathek haben je eine Inbox für Nutzer, die
-  nicht selbst benennen und einsortieren wollen. Ein Dokument in der Inbox
-  erhält den vorgeschlagenen Dateinamen aus Stufe 5 und kommt in die passenden
-  Ordner, sonst in die Wurzel. Ein Foto aus der Inbox behält seinen Namen und
-  kommt in seinen Datumsordner. Die Inbox wechselt nie die Bibliothek. Bis dahin bleibt ein
-  Dokument in der Inbox. Die App legt die Inbox
-  lokal an und benennt sie einmalig in der Sprache des Nutzers; der Server
-  kennt nur das Merkmal „kam über die Inbox“. Ein Web-Upload ohne Ordner
-  entspricht der Inbox.
-- **Dateiname:** Er gehört dem Dokument und ist in allen Ordnern gleich.
-  Paperlark behält den Namen, den der Nutzer vergeben hat; nur Dokumente aus
-  der Inbox erhalten den Namensvorschlag aus Stufe 5. Fotos werden nie
-  umbenannt.
+- **Name as definition:** A folder's name, optionally supplemented by a
+  description, defines what belongs in it, such as `Car`, `Taxes 2024`, or
+  `Kids School`. A new folder fills with matching documents from the
+  archive; new documents are added automatically.
+- **Several folders per document:** A car insurance invoice can be in `Car`,
+  `Insurance`, and `Taxes 2024` at the same time. Each membership is
+  *manual* (the user filed the file there), *automatic* (Paperlark assigned
+  it), or *rejected* (the user removed it there).
+- **Learning from user actions:** Manual members are positive, rejected ones
+  negative examples of the folder. A rejected membership is never created
+  automatically again. From the manual members Paperlark derives a folder
+  profile (section 6.5).
+- **Consistent in both directions:** Paperlark adds automatic memberships and
+  removes them again when a document no longer fits after a content change or
+  a folder no longer fits after a rename. Paperlark never changes manual and
+  rejected memberships. Automatic removal may later become switchable via a
+  setting.
+- **Matching:** A model call receives the document's summary and features as
+  well as all folder paths with description, profile, and some example file
+  names. The model names matching folders with a reason and distinguishes
+  "fits for sure" from "might fit" (section 6.5). New and changed documents are
+  matched this way at the end of the document pipeline; after new, renamed,
+  and moved folders, a job matches all documents again (section 6.5).
+  Embedding prefilters for very large archives are possible but not planned
+  as long as one call sees all folders.
+- **Lowest match:** The path gives a subfolder its meaning
+  (`Car/Insurance`). If the model chooses `Car` and `Car/Insurance`,
+  only the lowest folder of the branch becomes a member; several branches
+  remain possible.
+- **Root as waiting area:** A document without folder membership lives in the
+  root of the document area. If it fits an existing or later created folder,
+  it automatically becomes a member there and leaves the root; if it loses its
+  last automatic membership, it falls back into the root. There is no
+  "Unsorted" folder.
+- **Inbox:** The document area and the media library each have an inbox for
+  users who do not want to name and sort themselves. A document in the inbox
+  receives the suggested file name from step 5 and goes into the matching
+  folders, otherwise into the root. A photo from the inbox keeps its name and
+  goes into its date folder. The inbox never changes the library. Until then a
+  document remains in the inbox. The app creates the inbox locally and names
+  it once in the user's language; the server knows only the feature "came via
+  the inbox". A web upload without a folder corresponds to the inbox.
+- **File name:** It belongs to the document and is the same in all folders.
+  Paperlark keeps the name the user gave; only documents from the inbox
+  receive the name suggestion from step 5; Paperlark puts the document date
+  from the facts in front, or the upload day if it states none. Photos are
+  never renamed.
 
-### 6.3 Mediathek
+### 6.3 Media library
 
-Die Mediathek hat einen eigenen Ordnerbaum (`folders.library = 'photos'`).
-Ein Foto liegt immer in genau einem Fotoordner: in dem, den der Nutzer beim
-Upload oder später gewählt hat, sonst im Datumsordner `JJJJ/JJJJ-MM/` seiner
-Aufnahmezeit, den die Registrierung bei Bedarf anlegt. Datumsordner sind
-normale Ordner, die der Nutzer auch leer anlegen kann. Paperlark sortiert
-Fotos nie selbst ein. Herausnehmen geht nicht, nur Verschieben oder Löschen;
-wird ihr Ordner gelöscht, kommen die Fotos wie Dokumente in den Papierkorb
-und beim Wiederherstellen in ihren Datumsordner. Für die Aufnahmezeit gelten
-diese Quellen in dieser Reihenfolge: Aufnahmedatum aus den
-Bildmetadaten (EXIF, bei PNG auch eXIf-, Text- und XMP-Angaben), sonst das
-Änderungsdatum der Datei, das der Client beim Upload in seiner lokalen Zeit
-mitgibt (Sync-App und Browser kennen es), sonst das Eingangsdatum. Alle
-Angaben gelten als lokale Uhrzeit wie bei EXIF; sie werden nicht nach UTC
-umgerechnet, damit sich der Tag nicht verschiebt. Screenshots haben meist nur das
-Änderungsdatum. Gespeichert wird nur der
-Aufnahmetag. Namen sind je Ordner eindeutig. Verschiebt der Nutzer ein Foto
-in einen Datumsordner eines anderen Monats (oder lädt es dorthin hoch), ist
-das eine Korrektur des Aufnahmedatums: Der Tag im Monat bleibt, gekürzt auf
-das Monatsende. Das Attribut `document_date` ist davon getrennt:
-Es ist das Datum, das auf dem Inhalt steht, etwa auf einem fotografierten
-Beleg, und fehlt bei Fotos ohne sichtbares Datum. Fotos nehmen nicht an
-selbstfüllenden Ordnern teil und haben keine Mehrfachablage. Die App zeigt die
-Mediathek als Galerie wie auf einem Telefon: Zeitleiste, Vorschaubilder,
-Vollbild und Suche, auch über die Bildbeschreibung.
+The media library has its own folder tree (`folders.library = 'photos'`).
+A photo always lives in exactly one photo folder: the one the user chose on
+upload or later, otherwise the date folder `YYYY/YYYY-MM/` of its capture
+time, which registration creates when needed. Date folders are normal folders
+that the user can also create empty. Paperlark never sorts photos itself.
+Taking out is not possible, only moving or deleting; if their folder is
+deleted, the photos go to the trash like documents and, on restore, into their
+date folder. For the capture time these sources apply in this order: capture
+date from the image metadata (EXIF, for PNG also eXIf, text, and XMP data),
+otherwise the file's modification date, which the client provides on upload
+in its local time (sync app and browser know it), otherwise the receipt date.
+All values count as local time as with EXIF; they are not converted to UTC so
+that the day does not shift. Screenshots usually only have the modification
+date. Only the capture day is stored. Names are unique per folder. If the
+user moves a photo into a date folder of another month (or uploads it there),
+that is a correction of the capture date: the day of the month is kept,
+truncated to the end of the month. The attribute `document_date` is separate
+from this: it is the date shown on the content, such as on a photographed
+receipt, and is absent for photos without a visible date. Photos do not take
+part in self-filling folders and have no multiple filing. The app shows the
+media library as a gallery like on a phone: timeline, thumbnails, full screen,
+and search, also over the image description.
 
-**Die Bibliothek gehört dem Nutzer.** Paperlark verschiebt nie selbst zwischen
-Mediathek und Dokumentbereich, auch nicht aus der Inbox: Ein Bild in einem
-Dokumentordner bleibt ein Dokument, ein abfotografierter Beleg in der
-Mediathek bleibt ein Foto und wird nicht mit Ordnern abgeglichen; gefunden
-wird er über Text und Bildbeschreibung. Verschiebt der Nutzer eine Datei in
-die andere Bibliothek (in einen ihrer Ordner, in die Wurzel bzw. den
-Datumsordner), gilt das sofort; der Name bleibt, Ordner, Vorschläge und
-Auswertung der alten Bibliothek fallen weg, und ein Lauf der neuen Pipeline
-wertet die archivierten Bytes ab Stufe 4 neu aus (`pipeline/moves.py`). Bis
-dahin wird ein Dokument nicht abgeglichen. Fotos können nur Bilder werden.
+**The library belongs to the user.** Paperlark never moves anything between
+the media library and the document area on its own, not even from the inbox:
+an image in a document folder remains a document, a photographed receipt in
+the media library remains a photo and is not matched against folders; it is
+found via text and image description. If the user moves a file to the other
+library (into one of its folders, into the root or the date folder), this
+takes effect immediately; the name stays, folders, suggestions, and analysis
+of the old library are dropped, and a run of the new pipeline analyzes the
+archived bytes anew from step 4 (`pipeline/moves.py`). Until then a document
+is not matched. Only images can become photos.
 
-### 6.4 Lokale Synchronisation
+### 6.4 Local synchronization
 
-Die App synchronisiert je einen ausgewählten lokalen Ordner für Dokumente und
-für die Mediathek; sie übersetzt das in die Bibliothek (`library`) beim
-Server, der keine Namen dieser Hauptordner kennt. Der Dokumentordner ist eine
-Projektion des Archivs: Jede Mitgliedschaft eines Dokuments ist dort ein
-Dateiname, alle Namen desselben Dokuments sind **Hardlinks** auf eine Datei.
-Ein Dokument in drei Ordnern belegt also nur einmal Speicherplatz, und es gibt
-kein „Original“ und keine „Verknüpfung“: Alle Namen sind gleichwertig.
-Änderungen über einen Namen sind über alle sichtbar; eine Datei verschwindet
-erst mit ihrem letzten Namen.
+The app synchronizes one selected local folder each for documents and for the
+media library; it translates this into the library (`library`) at the server,
+which knows no names of these main folders. The document folder is a
+projection of the archive: each membership of a document is a file name there,
+and all names of the same document are **hard links** to one file.
+A document in three folders thus takes up storage only once, and there is no
+"original" and no "shortcut": all names are equivalent. Changes made through
+one name are visible through all; a file disappears only with its last name.
 
-Beim Einrichten prüft die App, dass im gewählten Ordner Hardlinks
-funktionieren und dass er nicht in einem Cloud-Sync-Ordner (Dropbox,
-OneDrive, iCloud und ähnliche) liegt; andernfalls lehnt sie ihn ab. Die
-Dokument-ID steht zusätzlich in den Metadaten der Datei (erweiterte
-Attribute beziehungsweise Alternate Data Stream), damit die App Dokumente
-auch nach Verschieben, Wiederherstellen oder Neuanlegen wiedererkennt.
-Automatische Änderungen führt die App lokal aus; ihre eigenen Operationen
-behandelt sie nicht erneut als Nutzeraktion.
+During setup the app checks that hard links work in the chosen folder and that
+it is not inside a cloud sync folder (Dropbox, OneDrive, iCloud, and similar);
+otherwise it rejects it. The document ID is additionally stored in the file's
+metadata (extended attributes or Alternate Data Stream) so that the app
+recognizes documents even after moving, restoring, or recreating them.
+The app performs automatic changes locally; it does not treat its own
+operations as user actions again.
 
-| Aktion des Nutzers (in beliebigem Ordner) | Behandlung |
+| User action (in any folder) | Handling |
 |---|---|
-| Neue Datei in einen Ordner legen | Neues Dokument, manuelles Mitglied dieses Ordners; ist der Ordner neu, legt die App ihn zuerst über die Ordner-API an. Die Pipeline läuft; passende weitere Ordner erhalten automatisch einen Namen derselben Datei. |
-| Neue Datei in die Wurzel legen | Neues Dokument ohne Ordner; passt es zu einem Ordner, wird es dorthin einsortiert und verlässt die Wurzel. |
-| Neue Datei in die Inbox legen | Verarbeitung, neuer Dateiname, Einsortierung in passende Ordner, sonst in die Wurzel; Fotos behalten ihren Namen und kommen in ihren Datumsordner. |
-| Datei bearbeiten und speichern | Neuer Inhalt desselben Dokuments; die Pipeline läuft erneut, auch der Ordnerabgleich. Speichert eine Anwendung durch Ersetzen der Datei, ist die Verbindung zu den übrigen Namen getrennt: Die App ersetzt sie durch Hardlinks auf die neue Version. |
-| Datei in einem von mehreren Ordnern löschen | Die Mitgliedschaft dort wird abgelehnt; die übrigen Namen bleiben. |
-| Letzten Namen einer Datei löschen | Das Dokument wird weich gelöscht und landet im Papierkorb der App, vorerst ohne Frist. Taucht die Datei wieder auf, etwa aus dem Papierkorb des Betriebssystems oder einem Backup, wird die Löschung anhand der Dokument-ID aufgehoben; eine neue Fassung eines gelöschten Dokuments stellt es ebenfalls wieder her (Bearbeiten gewinnt gegen Löschen). |
-| Datei umbenennen | Das Dokument wird umbenannt, in allen Ordnern. Ist der Name in einem Ordner belegt, erhält er dort „ (2)“. |
-| Datei in einen anderen Ordner verschieben | Im Quellordner abgelehnt, im Zielordner manuell. Andere Ordner bleiben unberührt. |
-| Foto in einen anderen Monatsordner der Mediathek verschieben | Das Foto verlässt seinen bisherigen Ordner; das Aufnahmedatum wird korrigiert (gleicher Tag im Zielmonat, höchstens Monatsende). Ist der Name dort belegt, erhält es „ (2)“. In einen anderen Fotoordner verschoben, bleibt das Datum. |
-| Datei zwischen Mediathek und Dokumentbereich verschieben | Die Bibliothek wechselt, der Name bleibt. In einem Dokumentordner wird die Datei manuelles Mitglied (in der Wurzel ohne Ordner); in einem Fotoordner wird sie ein Foto, in einem Datumsordner mit diesem Monat als Aufnahmedatum. Die Pipeline der neuen Bibliothek wertet sie neu aus. Nur Bilder können Fotos werden; sonst legt die App die Datei zurück. |
-| Datei kopieren | Gleicher Name und gleicher Inhalt: dasselbe Dokument, die Kopie wird zum Hardlink und manuelles Mitglied des Zielordners. Anderer Name (etwa „Kopie“): ein neues, unabhängiges Dokument; der Server speichert die Bytes trotzdem nur einmal. |
-| Ordner anlegen | Die Ordnerpipeline füllt ihn mit passenden Dokumenten. |
-| Ordner umbenennen | Derselbe Ordner mit neuer Definition; manuelle Mitglieder bleiben, automatische werden neu abgeglichen. |
-| Ordner löschen | Ordner und seine Mitgliedschaften entfallen; Dokumente ohne weiteren Ordner kommen in den Papierkorb. Betrifft das viele Dokumente, fragt die App vorher. |
-| Dieselbe Datei auf zwei Geräten vor dem Abgleich ändern | Die zuletzt beim Server eingetroffene Version gewinnt; die andere geht verloren, weil es keine Versionshistorie gibt. |
-| Ordner nicht erreichbar, App lief nicht | Fehlende Dateien gelten nie als gelöscht; nur von der laufenden App beobachtete Löschungen zählen. |
+| Put a new file into a folder | New document, manual member of this folder; if the folder is new, the app first creates it via the folder API. The pipeline runs; further matching folders automatically receive a name of the same file. |
+| Put a new file into the root | New document without folder; if it fits a folder, it is sorted there and leaves the root. |
+| Put a new file into the inbox | Processing, new file name, sorting into matching folders, otherwise into the root; photos keep their name and go into their date folder. |
+| Edit and save a file | New content of the same document; the pipeline runs again, including folder matching. If an application saves by replacing the file, the connection to the other names is broken: the app replaces them with hard links to the new version. |
+| Delete a file in one of several folders | The membership there is rejected; the other names remain. |
+| Delete the last name of a file | The document is soft-deleted and lands in the app's trash, for now without a time limit. If the file reappears, for example from the operating system's trash or a backup, the deletion is undone based on the document ID; a new version of a deleted document also restores it (edit wins over delete). |
+| Rename a file | The document is renamed, in all folders. If the name is taken in a folder, it gets " (2)" there. |
+| Move a file to another folder | Rejected in the source folder, manual in the target folder. Other folders remain untouched. |
+| Move a photo to another month folder of the media library | The photo leaves its previous folder; the capture date is corrected (same day in the target month, at most the end of the month). If the name is taken there, it gets " (2)". Moved to another photo folder, the date stays. |
+| Move a file between media library and document area | The library changes, the name stays. In a document folder the file becomes a manual member (in the root without folder); in a photo folder it becomes a photo, in a date folder with that month as capture date. The pipeline of the new library analyzes it anew. Only images can become photos; otherwise the app puts the file back. |
+| Copy a file | Same name and same content: the same document, the copy becomes a hard link and manual member of the target folder. Different name (such as "Copy"): a new, independent document; the server still stores the bytes only once. |
+| Create a folder | The folder pipeline fills it with matching documents. |
+| Rename a folder | The same folder with a new definition; manual members remain, automatic ones are matched again. |
+| Delete a folder | The folder and its memberships are dropped; documents without another folder go to the trash. If this affects many documents, the app asks first. |
+| Change the same file on two devices before syncing | The version that reached the server last wins; the other is lost because there is no version history. |
+| Folder not reachable, app was not running | Missing files never count as deleted; only deletions observed by the running app count. |
 
-Die Schnellsuche öffnet sich über ein konfigurierbares globales
-Tastenkürzel, kombiniert Volltext, Bedeutungssuche und Merkmalsfilter und
-öffnet Treffer direkt aus dem lokalen Ordner.
+Quick search opens via a configurable global keyboard shortcut, combines full
+text, semantic search, and feature filters, and opens results directly from
+the local folder.
 
-### 6.5 Lernen, Vorschläge und neue Ordner
+### 6.5 Learning, suggestions, and new folders
 
-Paperlark ordnet nur zu, was sicher passt; alles Unsichere wird ein Vorschlag
-an den Nutzer. Jede Entscheidung des Nutzers ist eine manuelle oder
-abgelehnte Mitgliedschaft und damit zugleich Lernmaterial. Es gibt keinen
-weiteren Zustand für „angenommen“ oder „verworfen“.
+Paperlark assigns only what fits for sure; everything uncertain becomes a
+suggestion to the user. Every user decision is a manual or rejected membership
+and thus also learning material. There is no further state for "accepted" or
+"dismissed".
 
-- **Ordnerprofil:** Aus den manuellen Mitgliedern eines Ordners leitet
-  Paperlark ab, was typischerweise darin liegt: häufige Partner,
-  Dokumentarten und Tags. Das Profil wird bei jedem Abgleich aus den Daten
-  berechnet, nicht gespeichert und nicht vom Modell geschrieben; es kann
-  daher weder veralten noch sich an eigenen Fehlern hochschaukeln.
-  Automatische Mitglieder zählen nicht, weil sie nicht bestätigt sind. Die
-  Beschreibung des Nutzers bleibt unverändert und hat Vorrang; die App zeigt
-  das Profil am Ordner an.
-- **Zwei Stufen im Abgleich:** Ordner, die sicher passen, werden automatische
-  Mitgliedschaften wie bisher. Ordner, die nur passen könnten, werden
-  *Vorschläge* mit Begründung, höchstens fünf je Dokument. Für Vorschläge
-  gelten dieselben Regeln wie für Zuordnungen: nur bekannte Ordner, je Zweig
-  der unterste, keine abgelehnten und keine, in denen das Dokument schon
-  liegt; ein Zweig mit sicherem Treffer erhält keinen Vorschlag.
-- **Neuer Ordner als Vorschlag:** Passt kein Ordner sicher und ist der Inhalt
-  nach Einschätzung des Modells ein neues Thema, schlägt es zusätzlich einen
-  neuen Ordner vor: Name in der Sprache des Nutzers, optional unter einem
-  bestehenden Ordner, mit Begründung. Offene Vorschläge für neue Ordner sieht
-  das Modell beim nächsten Abgleich, damit gleiche Themen denselben Namen
-  erhalten. Die Web-App fasst Dokumente mit demselben vorgeschlagenen Pfad
-  zusammen; Annehmen legt den Ordner an und macht diese Dokumente zu
-  manuellen Mitgliedern, danach füllt der Bibliotheksjob ihn wie jeden neuen
-  Ordner. Verwerfen merkt sich den Pfad, damit er nicht erneut vorgeschlagen
-  wird.
-- **Offene Dokumente:** Offen ist, wohin noch niemand ein Dokument gestellt
-  hat: ein Dokument in der Wurzel. Nur offene Dokumente erhalten Vorschläge.
-  Die Web-App zeigt alle offenen Dokumente als „Nicht zugeordnet“ mit ihren
-  Vorschlägen; einen Ordner „Unsortiert“ gibt es weiterhin nicht. Vorschläge gehören nicht zur lokalen
-  Projektion; der Sync-Client sieht nur ihre Folgen, die Mitgliedschaften.
-- **Vorschläge erledigen sich selbst:** Annehmen legt eine manuelle
-  Mitgliedschaft an, Ablehnen eine abgelehnte. Sortiert der Nutzer die Datei
-  lokal ein, entsteht ebenfalls eine manuelle Mitgliedschaft, und das Dokument
-  ist nicht mehr offen. In jedem Fall verschwindet der Vorschlag, ohne gelöscht
-  zu werden; der nächste Abgleich ersetzt die Vorschläge eines Dokuments
-  vollständig.
-- **Aktuell ist, was zum heutigen Ordnerstand passt:** Jeder Abgleich merkt
-  sich, welchen Ordnerstand er gesehen hat, als zwei Fingerabdrücke: die
-  *Definitionen* (Pfade und Beschreibungen) und das *Wissen* (Definitionen,
-  Profile, Beispiele). Eine neue Version des Abgleichs-Prompts gleicht den
-  Bestand nicht automatisch neu ab. Ein Dokument ist veraltet, wenn es
-  noch nie oder mit anderem Inhalt abgeglichen wurde, wenn sich die
-  Definitionen geändert haben, oder – nur wenn es offen ist – wenn sich das
-  Wissen geändert hat. Abgelegte Dokumente gelten als entschieden, sonst würde jeder
-  Lernschritt das ganze Archiv neu abgleichen. Fotos werden nie abgeglichen. Eine Antwort des Modells wird
-  nur übernommen, wenn sie zum Ordnerstand beim Speichern passt; sonst bleibt
-  das Dokument veraltet und wird erneut abgeglichen. Es gibt keine
-  Zeitstempel-Vergleiche und keine Jobs je Ordner.
-- **Ein Job hält die Bibliothek aktuell:** Jede Änderung der Bibliothek durch
-  Nutzer oder Registrierung stößt einen gebündelten Job an, der alle
-  veralteten Dokumente abgleicht und danach die Ordnervorschläge erneuert. Die
-  Änderungen, die er selbst schreibt, stoßen ihn nicht erneut an. Er läuft nie
-  doppelt; Änderungen während eines Laufs führen zu genau einem weiteren Lauf.
-  Ist nichts veraltet, ruft er kein Modell auf. Uploads haben eine höhere
-  Job-Priorität: Wartet einer, beendet der Job seinen Lauf nach dem aktuellen
-  Dokument und fordert einen weiteren an, sodass ein Upload höchstens einen
-  laufenden Modellaufruf abwartet. Weil die Beispiele die zuletzt abgelegten Dateien sind,
-  ändert jede manuelle Ablage das Wissen und gleicht offene Dokumente neu ab.
+- **Folder profile:** From a folder's manual members Paperlark derives what
+  typically lives in it: frequent partners, document types, and tags. The
+  profile is computed from the data on every matching, not stored and not
+  written by the model; it therefore can neither become stale nor amplify its
+  own errors. Automatic members do not count because they are not confirmed.
+  The user's description remains unchanged and takes precedence; the app shows
+  the profile on the folder.
+- **Two levels in matching:** Folders that fit for sure become automatic
+  memberships as before. Folders that only might fit become *suggestions* with
+  a reason, at most five per document. Suggestions follow the same rules as
+  assignments: only known folders, the lowest per branch, no rejected ones,
+  and none the document is already in; a branch with a sure match receives no
+  suggestion.
+- **New folder as suggestion:** If no folder fits for sure and the content is,
+  in the model's assessment, a new topic, it additionally suggests a new
+  folder: name in the user's language, optionally under an existing folder,
+  with a reason. The model sees open suggestions for new folders on the next
+  matching so that the same topics receive the same name. The web app groups
+  documents with the same suggested path; accepting creates the folder and
+  makes these documents manual members, after which the library job fills it
+  like any new folder. Dismissing remembers the path so that it is not
+  suggested again.
+- **Open documents:** Open is what nobody has put anywhere yet: a document in
+  the root. Only open documents receive suggestions. The web app shows all
+  open documents as "Unassigned" with their suggestions; there is still no
+  "Unsorted" folder. Suggestions are not part of the local projection; the
+  sync client sees only their consequences, the memberships.
+- **Suggestions resolve themselves:** Accepting creates a manual membership,
+  rejecting a rejected one. If the user files the file locally, a manual
+  membership is created as well, and the document is no longer open. In every
+  case the suggestion disappears without being deleted; the next matching
+  replaces a document's suggestions completely.
+- **Current is what fits today's folder state:** Every matching remembers
+  which folder state it saw, as two fingerprints: the *definitions* (paths and
+  descriptions) and the *knowledge* (definitions, profiles, examples). A new
+  version of the matching prompt does not automatically rematch the existing
+  documents. A document is stale if it has never been matched or was matched
+  with different content, if the definitions have changed, or – only if it is
+  open – if the knowledge has changed. Filed documents count as decided;
+  otherwise every learning step would rematch the whole archive. Photos are
+  never matched. A model response is taken over only if it fits the folder
+  state at save time; otherwise the document stays stale and is matched again.
+  There are no timestamp comparisons and no jobs per folder.
+- **One job keeps the library current:** Every change of the library by the
+  user or registration triggers a coalesced job, one per tenant, that matches
+  all stale documents and then renews the folder suggestions. The changes it
+  writes itself do not trigger it again. It never runs twice; changes during a
+  run lead to exactly one further run. If nothing is stale, it calls no model.
+  Uploads have a higher job priority: if one is waiting, the job ends its run
+  after the current document and requests another, so that an upload waits for
+  at most one running model call. Because the examples are the most recently
+  filed files, every manual filing changes the knowledge and rematches open
+  documents.
 
-### 6.6 Umsetzung
+### 6.6 Implementation
 
-Bibliothek, Ordner, Mitgliedschaften und Änderungsfeed liegen in
-`backend/paperlark/library/` und werden von API, Pipeline-Stufen und
-Worker-Jobs gemeinsam genutzt:
+Library, folders, memberships, and change feed live in
+`backend/paperlark/library/` and are shared by API, pipeline steps, and
+worker jobs:
 
-- `knowledge.py`: Ordnerwissen (Pfade, Beschreibungen, Profile, Beispiele),
-  Fingerabdrücke und die Auswahl veralteter Dokumente.
-- `matching.py`: Prompt, Antwortschema, `choose` (Zweigregel, Vorschläge,
-  neuer Ordner) und `apply` (einzige Stelle, die Abgleichsergebnisse
-  speichert, und nur wenn Auswertung und Wissen noch stimmen).
-- `placement.py`: wohin ein neuer Upload kommt und wie er heißt, je
-  Bibliothek (`decide_document`, `decide_photo`).
-- `suggestions.py`: Ersetzen, gefilterte Anzeige, neue Ordner annehmen oder
-  verwerfen.
-- `documents.py`, `folders.py`, `changes.py`: Dokumente, Ordner, Feed; eigene
-  Fehler wie `RevisionConflict`.
+- `knowledge.py`: folder knowledge (paths, descriptions, profiles, examples),
+  fingerprints, and the selection of stale documents.
+- `matching.py`: prompt, response schema, `choose` (branch rule, suggestions,
+  new folder), and `apply` (the only place that stores matching results, and
+  only if analysis and knowledge still match).
+- `placement.py`: where a new upload goes and what it is called, per library
+  (`decide_document`, `decide_photo`).
+- `suggestions.py`: replacing, filtered display, accepting or dismissing new
+  folders.
+- `documents.py`, `folders.py`, `changes.py`: documents, folders, feed; own
+  errors such as `RevisionConflict`.
 
-Die Bibliothek importiert nichts aus Pipeline oder Jobs. Modellaufrufe mit
-Fencing, die Schleife über veraltete Dokumente und das Anfordern des Jobs
-liegen in `backend/paperlark/jobs/library_match.py`, Leases und Fencing in
-`jobs/fence.py` und `jobs/queue.py`. Der gemeinsame `ModelClient` liegt in
+The library imports nothing from pipeline or jobs. Model calls with fencing,
+the loop over stale documents, and requesting the job live in
+`backend/paperlark/jobs/library_match.py`, leases and fencing in
+`jobs/fence.py` and `jobs/queue.py`. The shared `ModelClient` lives in
 `core/models.py`.
 
-Stufe 6 (`register_document` bzw. `register_photo`) legt das Dokument an und
-macht die Auswertung des Laufs zur aktuellen, Stufe 7 der Dokumentpipeline
-(`match_folders`) gleicht es mit derselben Logik ab wie der Job. Die frühere Ablage unter
-„Partner/Jahr“ ist entfernt; damit abgelegte Entwicklungsdaten wurden nicht
-migriert.
+Step 6 (`register_document` or `register_photo`) creates the document and
+makes the run's analysis the current one; step 7 of the document pipeline
+(`match_folders`) matches it with the same logic as the job. The former
+filing under "Partner/Year" has been removed; development data filed that way
+was not migrated.
 
-## 7. Suche und spätere Fragen
+## 7. Search and later questions
 
-Indizierung und Suche haben getrennte Aufgaben:
+Indexing and search have separate tasks:
 
-- **Beim Import:** Original und möglichst vollständigen extrahierten Text mit
-  Quellenbezug erhalten, allgemeine Metadaten speichern und Textabschnitte
-  für Volltext- und Bedeutungssuche vorbereiten. Schlagwörter und
-  Zusammenfassungen sind Ergänzungen, kein Ersatz für den Volltext.
-- **Bei einer Anfrage:** Die Anfrage interpretieren, Kandidaten über Volltext
-  und semantische Suche ermitteln, Ergebnisse zusammenführen und bei Bedarf
-  durch ein Modell anhand der Fundstellen bewerten. Ein System-Prompt allein
-  macht ungesehene Dokumente nicht auffindbar.
-- **Darstellung:** Dokument und relevante Seite/Textstelle als Quelle
-  verlinken; unsichere Zuordnungen und erkennbare Extraktionslücken anzeigen.
-  Zusätzliche Filter können Datum, Art, Absender, Empfänger und Ordner nutzen.
+- **On import:** Preserve the original and the most complete extracted text
+  possible with source reference, store general metadata, and prepare text
+  chunks for full-text and semantic search. Keywords and summaries are
+  additions, not a replacement for the full text.
+- **On a query:** Interpret the query, determine candidates via full-text and
+  semantic search, merge results, and if needed have a model assess them based
+  on the matched passages. A system prompt alone does not make unseen
+  documents findable.
+- **Presentation:** Link document and relevant page/passage as the source;
+  show uncertain assignments and recognizable extraction gaps. Additional
+  filters can use date, type, sender, recipient, and folder.
 
-Beispiel „alles Steuerrelevante“: Eine Handwerkerrechnung kann auch ohne das
-Wort „Steuer“ relevant sein; die Beurteilung hängt teils vom persönlichen
-Kontext ab. Deshalb breit nach Kandidaten suchen, Ergebnisse begründen und
-Unsicherheit sichtbar machen. Weder OCR noch Ranking oder Modell garantieren
-Vollständigkeit. Eine normale Top-k-Suche darf nicht als Nachweis ausgegeben
-werden, wirklich *alle* Treffer gefunden zu haben; eine gründlichere Prüfung
-kann umfangreicher und langsamer sein.
+Example "everything tax-relevant": a tradesperson's invoice can be relevant
+even without the word "tax"; the assessment partly depends on personal
+context. Therefore search broadly for candidates, justify results, and make
+uncertainty visible. Neither OCR nor ranking nor model guarantees
+completeness. A normal top-k search must not be presented as proof of having
+found really *all* matches; a more thorough check may be more extensive and
+slower.
 
-Vorgesehen sind PostgreSQL-Volltextsuche und pgvector sowie eine geeignete
-Kombination der Treffer, etwa Reciprocal Rank Fusion. Details zu Modellen,
-Indexierung, Schwellen und Qualität werden anhand von Tests entschieden.
-Mehrsprachigkeit und exakte Suche nach Namen und Rechnungsnummern sind zu
-berücksichtigen.
+PostgreSQL full-text search and pgvector are planned, along with a suitable
+combination of the results, such as Reciprocal Rank Fusion. Details on models,
+indexing, thresholds, and quality will be decided based on tests.
+Multilinguality and exact search for names and invoice numbers must be taken
+into account.
 
-## 8. Modelle und Sicherheit
+## 8. Models and security
 
-Langfristig können Text-, Vision- und Embedding-Modelle getrennt konfiguriert
-werden. Heute ist ein Ollama-Endpunkt für das Vision-Modell konfiguriert.
-Schnittstellen für andere Anbieter und gegebenenfalls OpenAI-kompatible
-Endpunkte sind noch zu implementieren. Pro Ergebnis sollen Modell,
-Prompt-/Extraktionsversion und Herkunft nachvollziehbar sein; bei einem
-Embedding-Modellwechsel müssen betroffene Indizes neu aufgebaut werden können.
+In the long term, text, vision, and embedding models can be configured
+separately. Today one Ollama endpoint is configured for the vision model.
+Interfaces for other providers and possibly OpenAI-compatible endpoints are
+yet to be implemented. Per result, model, prompt/extraction version, and
+provenance should be traceable; on an embedding model change, affected indexes
+must be rebuildable.
 
-Dokumente und Modellantworten sind untrusted: strukturierte Ausgaben
-validieren, Dokumentanweisungen nicht ausführen und Verarbeitung mit
-Ressourcenlimits versehen. Keine Zugangsdaten, Modell-Prompts oder
-Dokumentinhalte protokollieren. Cloud-Nutzung erfordert eine bewusste
-Datenschutzentscheidung. Authentifizierung, Autorisierung, Backups,
-Wiederherstellung und sicherer Fernzugriff sind vor produktiver Freigabe
-umzusetzen; eine Ordnerstruktur ersetzt diese Maßnahmen nicht.
+Documents and model responses are untrusted: validate structured outputs, do
+not execute document instructions, and give processing resource limits. Do
+not log credentials, model prompts, or document contents. Cloud use requires a
+deliberate privacy decision. Authentication, authorization, backups,
+recovery, and secure remote access must be implemented before production
+release; a folder structure does not replace these measures.
 
-## 9. Spätere Ausbaustufen und offene Entscheidungen
+## 9. Later stages and open decisions
 
-Geplant sind zunächst Web-Upload und Serverfunktionen; die
-plattformübergreifende App für Synchronisation und Suche folgt später. Weitere
-mögliche Ausbaustufen sind zusätzliche Dokumentformate und Sichten nach
-Merkmalen,
-Foto-Ortssuche und Bild-Embeddings sowie Kalender- und Kontaktintegration.
-Zeitpunkt und Umfang sind nicht festgelegt.
+Web upload and server functions are planned first; the cross-platform app for
+synchronization and search follows later. Further possible stages are
+additional document formats and views by features,
+photo location search and image embeddings, as well as calendar and contact
+integration. Timing and scope are not fixed.
 
-Vor den jeweiligen Implementierungen zu klären:
+To be clarified before the respective implementations:
 
-- Verfahren, Schwellen und Modell für den Ordnerabgleich sowie Vorschläge für
-  erste Ordner bei leerem Archiv;
-- Spätere Frist für den Papierkorb und Bereinigung nicht mehr benötigter
-  Inhalte (vorerst unbegrenzt);
-- Sidecar-/DB-Wiederherstellung und Behandlung mehrfacher Eingänge;
-- OCR-Engine, unterstützte Formate und Qualitätsschwellen;
-- Modellanbieter, Suchmodelle, Messverfahren und Grenzen gründlicher Suchen;
-- Mehrbenutzer-, Datenschutz- und Berechtigungskonzept;
-- Lizenz und Umfang optionaler Integrationen.
+- Method, thresholds, and model for folder matching, as well as suggestions
+  for first folders in an empty archive;
+- A later time limit for the trash and cleanup of contents no longer needed
+  (unlimited for now);
+- Sidecar/DB recovery and handling of multiple receipts;
+- OCR engine, supported formats, and quality thresholds;
+- Model providers, search models, evaluation methods, and limits of thorough
+  searches;
+- Users, authentication, and permissions within a tenant;
+- License and scope of optional integrations.

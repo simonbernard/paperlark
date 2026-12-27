@@ -11,13 +11,15 @@ Row = dict[str, Any]
 
 
 def lock(connection: Connection[Row]) -> None:
-    """Serialize writers of the library for the rest of the transaction.
+    """Serialize writers of the tenant's library for the rest of the transaction.
 
     Every transaction that changes documents, memberships, or folders takes this
-    lock first, before any other lock, so changes commit in ID order and feed
-    readers never skip an ID that becomes visible later.
+    lock first, before any other lock, so a tenant's changes commit in ID order
+    and feed readers never skip an ID that becomes visible later.
     """
-    connection.execute("SELECT pg_advisory_xact_lock(hashtext('paperlark.changes'))")
+    connection.execute(
+        "SELECT pg_advisory_xact_lock(hashtext('paperlark.changes'), hashtext(paperlark_tenant()::text))"
+    )
 
 
 def record(

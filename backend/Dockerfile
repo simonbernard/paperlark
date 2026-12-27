@@ -7,5 +7,5 @@ COPY alembic.ini ./
 COPY migrations ./migrations
 RUN pip install --no-cache-dir .
 
-# app und worker teilen sich dieses Image, der Startbefehl kommt aus docker-compose.yml
+# app and worker share this image; the start command comes from docker-compose.yml
 CMD ["uvicorn", "paperlark.main:app", "--host", "0.0.0.0", "--port", "8000"]

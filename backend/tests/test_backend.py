@@ -15,8 +15,10 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 
 from paperlark.core.config import Settings
+from paperlark.db import tenancy
 from paperlark.db.migrations import migrate, schema_is_current
 from paperlark.db.pool import create_pool
+from paperlark.db.tenancy import TenantPool
 from paperlark.jobs.handlers import JobHandlers
 from paperlark.jobs.kinds import PROCESS_UPLOAD
 from paperlark.jobs.queue import JobQueue, enqueue_coalesced
@@ -38,17 +40,26 @@ def migrated_database():
 
 
 @pytest.fixture
-def pool():
+def raw_pool():
     connection_pool = create_pool(Settings.from_env())
     connection_pool.open(wait=True, timeout=10)
-    with connection_pool.connection() as conn:
-        conn.execute("DELETE FROM jobs")
     try:
         yield connection_pool
     finally:
-        with connection_pool.connection() as conn:
-            conn.execute("DELETE FROM jobs")
         connection_pool.close()
+
+
+@pytest.fixture
+def pool(raw_pool, tmp_path):
+    """Bound to the test tenant."""
+    tenant_pool = TenantPool(raw_pool, tenancy.ensure(raw_pool, "test", tmp_path))
+    with tenant_pool.connection() as conn:
+        conn.execute("DELETE FROM jobs")
+    try:
+        yield tenant_pool
+    finally:
+        with tenant_pool.connection() as conn:
+            conn.execute("DELETE FROM jobs")
 
 
 def job_row(pool, job_id: UUID):
@@ -80,15 +91,15 @@ def test_schema_version_and_concurrent_migrations(pool):
                 range(2),
             )
         )
-    assert schema_is_current(pool)
-    with pool.connection() as conn:
-        current = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        conn.execute("UPDATE alembic_version SET version_num = 'outdated'")
-    try:
-        assert not schema_is_current(pool)
-    finally:
-        with pool.connection() as conn:
-            conn.execute("UPDATE alembic_version SET version_num = %s", (current["version_num"],))
+    assert schema_is_current(pool.pool)
+    # Only the owner of the tables, which runs migrations, may change the version.
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as owner:
+        current = owner.execute("SELECT version_num FROM alembic_version").fetchone()
+        owner.execute("UPDATE alembic_version SET version_num = 'outdated'")
+        try:
+            assert not schema_is_current(pool.pool)
+        finally:
+            owner.execute("UPDATE alembic_version SET version_num = %s", current)
 
 
 def test_schema_enforces_facts_document_and_page_invariants(pool):
@@ -121,7 +132,7 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
         assert [row["page"] for row in found] == [1]
         conn.execute(
             "INSERT INTO analysis_attributes (analysis_id, key, value, value_number) "
-            "VALUES (%s, 'amount', '12.50', 12.50)",
+            "VALUES (%s, 'gross_amount', '12.50', 12.50)",
             (run_id,),
         )
         conn.execute(
@@ -148,7 +159,7 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
             row["key"] for row in conn.execute("SELECT key FROM attribute_keys WHERE builtin").fetchall()
         }
         assert keys == {
-            "document_type", "document_date", "amount", "currency", "document_number",
+            "document_type", "document_date", "gross_amount", "currency", "document_number",
             "reference", "account_number", "item_id", "subject", "summary", "project", "event",
             "partner", "person", "item", "location", "net_amount", "tax_amount", "period_start",
             "period_end", "due_date", "valid_from", "valid_until", "cancellation_deadline",
@@ -212,6 +223,62 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
         conn.execute("DELETE FROM uploads")
         conn.execute("DELETE FROM documents")
         conn.execute("DELETE FROM contents")
+
+
+def test_tenants_see_and_reference_only_their_own_rows(raw_pool, tmp_path):
+    first = TenantPool(raw_pool, tenancy.ensure(raw_pool, "tenant-one", tmp_path))
+    second = TenantPool(raw_pool, tenancy.ensure(raw_pool, "tenant-two", tmp_path, "Family Two"))
+    assert tenancy.ensure(raw_pool, "tenant-one", tmp_path) == first.tenant_id
+    assert tenancy.data_dir(tmp_path, second.tenant_id).is_dir()
+    with pytest.raises(ValueError):
+        tenancy.ensure(raw_pool, "Not A Slug", tmp_path)
+    folder_id, job_id = uuid4(), uuid4()
+    try:
+        for tenant in (first, second):
+            with tenant.connection() as conn:
+                # The same bytes are archived separately for each tenant.
+                conn.execute(
+                    "INSERT INTO contents (id, sha256, size_bytes, format, mime_type, archive_path) "
+                    "VALUES (%s, %s, 1, 'text', 'text/plain', 'archive/bb/b.original.txt')",
+                    (uuid4(), "b" * 64),
+                )
+                assert conn.execute(
+                    "SELECT count(*) AS n FROM attribute_keys WHERE builtin"
+                ).fetchone()["n"] == 25
+        with first.connection() as conn:
+            conn.execute("INSERT INTO folders (id, library, name) VALUES (%s, 'documents', 'Auto')", (folder_id,))
+            conn.execute("INSERT INTO settings (language) VALUES ('en')")
+            JobQueue(first, 30).enqueue("test.job", {}, job_id=job_id, connection=conn)
+        with second.connection() as conn:
+            assert conn.execute("SELECT id FROM folders WHERE id = %s", (folder_id,)).fetchone() is None
+            assert conn.execute("SELECT * FROM settings").fetchall() == []
+            assert conn.execute("SELECT id FROM jobs WHERE id = %s", (job_id,)).fetchone() is None
+            assert conn.execute("UPDATE folders SET name = 'Taken'").rowcount == 0
+            assert len(conn.execute("SELECT id FROM contents").fetchall()) == 1
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            with second.connection() as conn:
+                conn.execute(
+                    "INSERT INTO folders (tenant_id, library, id, name) VALUES (%s, 'documents', %s, 'X')",
+                    (first.tenant_id, uuid4()),
+                )
+        # Foreign key checks see every row, so references carry the tenant.
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            with second.connection() as conn:
+                conn.execute(
+                    "INSERT INTO folders (id, library, parent_id, name) VALUES (%s, 'documents', %s, 'Y')",
+                    (uuid4(), folder_id),
+                )
+        with raw_pool.connection() as conn:
+            assert conn.execute("SELECT id FROM folders").fetchall() == []
+            # The worker claims jobs of every tenant, but cannot create one without a tenant.
+            assert conn.execute("SELECT tenant_id FROM jobs WHERE id = %s", (job_id,)).fetchone() == {
+                "tenant_id": first.tenant_id,
+            }
+            with pytest.raises(psycopg.errors.NotNullViolation):
+                enqueue_coalesced(conn, "test.coalesced", uuid4(), 0)
+    finally:
+        with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as owner:
+            owner.execute("DELETE FROM tenants WHERE slug IN ('tenant-one', 'tenant-two')")
 
 
 def test_only_one_worker_claims_a_job(pool):
@@ -387,7 +454,7 @@ def test_worker_process_handles_a_queued_upload(pool, tmp_path):
         )
 
     upload = asyncio.run(store_upload(
-        Incoming(tmp_path), store, UploadRequest("archive.7z", UploadTarget(library="photos")),
+        Incoming(tenancy.data_dir(tmp_path, pool.tenant_id)), store, UploadRequest("archive.7z", UploadTarget(library="photos")),
         chunks(), 1024, on_create=enqueue,
     ))
     env = os.environ | {"WORKER_POLL_SECONDS": "0.1", "DATA_DIR": str(tmp_path)}
@@ -401,7 +468,8 @@ def test_worker_process_handles_a_queued_upload(pool, tmp_path):
             time.sleep(0.1)
         assert row["status"] == "succeeded"
         assert row["result"] == {"upload_id": str(upload.id), "state": "failed"}
-        assert (tmp_path / "failed" / "uploads" / str(upload.id) / "source").is_file()
+        failed = tenancy.data_dir(tmp_path, pool.tenant_id) / "failed" / "uploads"
+        assert (failed / str(upload.id) / "source").is_file()
     finally:
         worker.terminate()
         worker.wait(timeout=10)

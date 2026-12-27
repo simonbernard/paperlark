@@ -10,11 +10,23 @@ from pydantic import BaseModel, ValidationError
 Answer = TypeVar("Answer", bound=BaseModel)
 
 
+class TruncatedAnswer(ValueError):
+    """The answer reached `max_tokens` and stopped mid-way; `partial` is what came so far.
+
+    The message never contains the partial answer: it may hold document content.
+    """
+
+    def __init__(self, partial: str) -> None:
+        super().__init__("Model answer stopped at the length limit")
+        self.partial = partial
+
+
 class ModelClient(Protocol):
     """Model calls the pipeline needs; steps receive an implementation, never a URL."""
 
     def generate_json(
         self, model: str, prompt: str, schema: type[Answer], images: list[bytes] | None = None,
+        max_tokens: int | None = None,
     ) -> Answer: ...
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]: ...
@@ -36,19 +48,23 @@ class OllamaClient:
 
     def generate_json(
         self, model: str, prompt: str, schema: type[Answer], images: list[bytes] | None = None,
+        max_tokens: int | None = None,
     ) -> Answer:
-        """One call whose answer must match the given schema."""
+        """One call whose answer must match the given schema; `max_tokens` ends answers
+        that run away, such as a model repeating itself, instead of waiting for the timeout."""
         request: dict[str, Any] = {
             "model": model,
             "stream": False,
             "think": False,
             "format": schema.model_json_schema(),
             "prompt": prompt,
-            "options": {"temperature": 0},
+            "options": {"temperature": 0, **({"num_predict": max_tokens} if max_tokens else {})},
         }
         if images:
             request["images"] = [base64.b64encode(image).decode("ascii") for image in images]
         body = self.post("/api/generate", request)
+        if isinstance(body, dict) and body.get("done_reason") == "length":
+            raise TruncatedAnswer(str(body.get("response") or ""))
         try:
             return schema.model_validate_json(body["response"])
         except ValidationError as exc:

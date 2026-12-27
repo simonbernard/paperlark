@@ -1,13 +1,13 @@
-# Paperlark: Entwicklungs- und Betriebs-Stack
+# Paperlark: development and operations stack
 #
-# Grundstack:            docker compose up -d
-# mit lokalem Modell:    docker compose --profile local-ai-cpu up -d
+# Base stack:            docker compose up -d
+# with local model:      docker compose --profile local-ai-cpu up -d
 
 services:
   proxy:
     build:
       context: .
-      dockerfile: frontend/Dockerfile      # Caddy + statischer Frontend-Build
+      dockerfile: frontend/Dockerfile      # Caddy + static frontend build
     ports:
       - "127.0.0.1:${HTTP_PORT:-8080}:80"
     depends_on:
@@ -74,7 +74,7 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # Optionales lokales Modell (CPU)
+  # Optional local model (CPU)
   ollama-cpu:
     image: ollama/ollama
     profiles: ["local-ai-cpu"]

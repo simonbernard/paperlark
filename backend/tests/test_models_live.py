@@ -114,7 +114,7 @@ def facts_input(text: str, description: str | None = None) -> FactsInput:
                     "model" if description else None),),
         keys=(
             AttributeKey("partner", "text", "The organization or person the document is with, other than the owner."),
-            AttributeKey("amount", "number", "Total amount stated on the document."),
+            AttributeKey("gross_amount", "number", "Total amount stated on the document, including tax."),
             AttributeKey("currency", "text", "ISO currency code of the amount."),
             AttributeKey("document_number", "text", "The document's own number."),
             AttributeKey("due_date", "date", "Payment due date."),

@@ -1,7 +1,7 @@
-# Im Container hört Caddy auf Port 80. TLS übernimmt ein vorgeschalteter Proxy
-# oder man ersetzt ":80" durch die eigene Domain (dann holt Caddy selbst Zertifikate).
+# Inside the container Caddy listens on port 80. TLS is handled by an upstream proxy,
+# or replace ":80" with your own domain (Caddy then obtains certificates itself).
 :80 {
-	# Große Uploads (Fotos, Videos) nicht begrenzen
+	# Do not limit large uploads (photos, videos)
 	request_body {
 		max_size 0
 	}

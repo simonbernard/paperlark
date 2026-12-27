@@ -4,14 +4,18 @@ import time
 from threading import Event, Thread
 from types import FrameType
 from typing import Any
+from uuid import UUID
 
 from psycopg import Error
 from psycopg_pool import PoolTimeout
 
 from paperlark.core.config import Settings
 from paperlark.core.logging import configure_logging
+from paperlark.core.models import OllamaClient
+from paperlark.db import tenancy
 from paperlark.db.migrations import schema_is_current
 from paperlark.db.pool import create_pool
+from paperlark.db.tenancy import TenantPool
 from paperlark.jobs import library_match, upkeep
 from paperlark.jobs.handlers import Handler, JobHandlers, PermanentFailure
 from paperlark.jobs.queue import Job, JobQueue
@@ -78,9 +82,13 @@ def main() -> None:
     signal.signal(signal.SIGINT, shutdown)
     pool = create_pool(settings)
     pool.open(wait=True, timeout=10)
+    # Claims jobs of every tenant; each job runs bound to its own tenant.
     queue = JobQueue(pool, settings.worker_lease_seconds, settings.worker_max_attempts)
-    runner = Runner(pool, settings)
-    handle = JobHandlers(runner, queue)
+    models = OllamaClient(settings.model_url)
+
+    def runner(tenant_id: UUID) -> Runner:
+        return Runner(TenantPool(pool, tenant_id), settings, models)
+
     try:
         logger.info("Waiting for the current database schema")
         while not stop.is_set():
@@ -94,8 +102,9 @@ def main() -> None:
             return
         # A deployment may change what is stale without any library change.
         try:
-            with pool.connection() as connection:
-                library_match.request(connection, delay_seconds=0)
+            for tenant in tenancy.all_tenants(pool):
+                with TenantPool(pool, tenant["id"]).connection() as connection:
+                    library_match.request(connection, delay_seconds=0)
         except (Error, PoolTimeout):
             logger.exception("Could not request library matching")
         logger.info("Worker started")
@@ -104,12 +113,15 @@ def main() -> None:
             try:
                 if time.monotonic() - swept > SWEEP_SECONDS:
                     swept = time.monotonic()
-                    upkeep.sweep_incoming(runner)
+                    for tenant in tenancy.all_tenants(pool):
+                        upkeep.sweep_incoming(runner(tenant["id"]))
                 job = queue.claim()
                 if job is None:
                     stop.wait(settings.worker_poll_seconds)
+                elif job.tenant_id is None:
+                    queue.fail(job, "Job has no tenant", retry=False)
                 else:
-                    process_job(queue, job, handle)
+                    process_job(queue, job, JobHandlers(runner(job.tenant_id), queue))
             except (Error, PoolTimeout):
                 logger.exception("Worker database operation failed")
                 stop.wait(settings.worker_poll_seconds)

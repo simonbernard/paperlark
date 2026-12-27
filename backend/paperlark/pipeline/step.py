@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar, Generic, TypeVar
 from uuid import UUID
 
@@ -27,6 +28,8 @@ class StepContext:
     models: ModelClient
     store: PipelineStore
     incoming: Incoming
+    # The tenant's data directory: archive paths are relative to it.
+    data_dir: Path
 
 
 class Summary(BaseModel):

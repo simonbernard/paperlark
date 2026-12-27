@@ -43,6 +43,7 @@ class FakeModelClient:
 
     def generate_json(
         self, model: str, prompt: str, schema: type[BaseModel], images: list[bytes] | None = None,
+        max_tokens: int | None = None,
     ) -> Any:
         self.calls.append(Call(schema, model, prompt, tuple(images or ())))
         if schema not in self.answers:

@@ -34,6 +34,8 @@ class PlacementInput:
     # The name the document facts propose; photos have none.
     proposed_filename: str | None
     captured_at: datetime | None
+    # The date the document states, from its facts; documents only.
+    document_date: date | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,15 @@ def taken_on(input: PlacementInput) -> date:
     return (input.captured_at or input.client_modified_at or input.uploaded_at).date()
 
 
+def dated(name: str, input: PlacementInput) -> str:
+    """A proposed name starts with a date: the document's own from its facts, else
+    the upload day. The facts' name has none; the upload day is the upload's, not
+    the content's, so the date is added here."""
+    day = input.document_date or input.uploaded_at.date()
+    named = f"{day.isoformat()} {name}"
+    return named if documents.valid_name(named) else name
+
+
 def known(input: PlacementInput) -> Placement | None:
     """An update of a known document, or a document this run registered or moved already."""
     if input.target_document_id is not None:
@@ -68,7 +79,7 @@ def known(input: PlacementInput) -> Placement | None:
 
 def decide_document(input: PlacementInput) -> Placement:
     """In the folder the user named, else the root; the inbox names and files it."""
-    proposed = input.proposed_filename if input.inbox else None
+    proposed = dated(input.proposed_filename, input) if input.inbox and input.proposed_filename else None
     return known(input) or Placement(
         "create", "documents", proposed or base_name(input.original_filename), input.folder_path,
         input.inbox,
