@@ -9,15 +9,24 @@ from psycopg import Connection
 from pydantic import BaseModel, ConfigDict, Field
 
 from paperlark.api.access import (
-    RequestHeader, connection, library_errors, require_dev_api, transaction,
+    RequestHeader, connection, library_errors, require_authenticated, transaction,
 )
 from paperlark.api.files import download_response, preview_response
+from paperlark.api.paging import DEFAULT_LIMIT, Limit, position, respond
 from paperlark.library import documents, folders, suggestions
 from paperlark.pipeline import moves
 from paperlark.pipeline.store import content_by_id
 from paperlark.pipeline.types import ContentRef, Library
 
-router = APIRouter(prefix="/documents", dependencies=[Depends(require_dev_api)])
+router = APIRouter(prefix="/documents", dependencies=[Depends(require_authenticated)])
+
+
+def detail(database: Connection, document_id: UUID) -> dict[str, Any]:
+    """The document with the folders suggested for it, shown while nobody has decided."""
+    return {
+        **documents.detail(database, document_id),
+        "suggestions": suggestions.visible(database, [document_id]).get(document_id, []),
+    }
 
 
 class DocumentUpdate(BaseModel):
@@ -30,22 +39,31 @@ class DocumentUpdate(BaseModel):
 @router.get("")
 def list_documents(
     request: Request, open: bool = False, inbox: bool = False, trash: bool = False,
-) -> list[dict[str, Any]]:
-    """Open documents (with suggestions), the inbox, or the trash; folders list their own."""
+    library: Literal["documents", "photos"] | None = None, after: str | None = None,
+    limit: Limit = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """A page of open documents (with suggestions), the inbox, or the trash; folders list their own.
+
+    `library` limits the inbox and the trash to one library; pass `next` as `after` for the
+    following page.
+    """
     if sum((open, inbox, trash)) != 1:
         raise HTTPException(status_code=422, detail="Choose one of open, inbox, or trash")
+    start = position(after)
     with library_errors("list documents"), connection(request) as database:
         if open:
-            return suggestions.open_documents(database)
-        if inbox:
-            return documents.list_inbox(database)
-        return documents.list_trash(database)
+            rows = suggestions.open_documents(database, start, limit)
+        elif inbox:
+            rows = documents.list_inbox(database, library, start, limit)
+        else:
+            rows = documents.list_trash(database, library, start, limit)
+    return respond(rows, limit)
 
 
 @router.get("/{document_id}")
 def document_detail(request: Request, document_id: UUID) -> dict[str, Any]:
     with library_errors("load a document"), connection(request) as database:
-        return documents.detail(database, document_id)
+        return detail(database, document_id)
 
 
 @router.patch("/{document_id}")
@@ -58,7 +76,7 @@ def update_document(
             move(request, database, document_id, body.library)
         if body.filename is not None:
             documents.rename(database, document_id, body.filename)
-        return documents.detail(database, document_id)
+        return detail(database, document_id)
 
 
 @router.put("/{document_id}/folders/{folder_id}")
@@ -75,7 +93,7 @@ def add_to_folder(
             documents.put_in_folder(database, document_id, folder_id)
         else:
             move(request, database, document_id, library, folder_id)
-        return documents.detail(database, document_id)
+        return detail(database, document_id)
 
 
 def move(
@@ -96,27 +114,34 @@ def remove_from_folder(
     with library_errors("remove a document from a folder"), transaction(request) as database:
         folders.get(database, folder_id)
         documents.reject(database, document_id, folder_id, keep)
-        return documents.detail(database, document_id)
+        return detail(database, document_id)
 
 
 @router.delete("/{document_id}")
 def delete_document(request: Request, document_id: UUID, _header: RequestHeader) -> dict[str, Any]:
     with library_errors("delete a document"), transaction(request) as database:
         documents.soft_delete(database, document_id)
-        return documents.detail(database, document_id)
+        return detail(database, document_id)
 
 
 @router.post("/{document_id}/restore")
 def restore_document(request: Request, document_id: UUID, _header: RequestHeader) -> dict[str, Any]:
     with library_errors("restore a document"), transaction(request) as database:
         documents.restore(database, document_id)
-        return documents.detail(database, document_id)
+        return detail(database, document_id)
 
 
 def content_of(request: Request, document_id: UUID) -> tuple[documents.Document, ContentRef]:
     with connection(request) as database:
         document = documents.get(database, document_id, include_deleted=True)
         return document, content_by_id(database, document.content_id)
+
+
+@router.get("/{document_id}/text")
+def document_text(request: Request, document_id: UUID) -> list[dict[str, Any]]:
+    """What the current analysis read, page by page."""
+    with library_errors("load a document's text"), connection(request) as database:
+        return documents.pages(database, document_id)
 
 
 @router.get("/{document_id}/download")

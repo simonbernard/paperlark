@@ -25,24 +25,32 @@ def reset_environment(tmp_path, monkeypatch):
         }
     }
     calls = []
+    running = {"db"}
 
     def fake_compose(*args, input_text=""):
         calls.append((args, input_text))
         if args[0] == "config":
             return json.dumps(config)
         if args[0] == "ps":
-            return "db-container\n"
-        if args[0] in {"exec", "stop", "start"}:
+            return f"{args[-1]}-container\n" if args[-1] in running else ""
+        if args[0] == "up":
+            running.add(args[-1])
+            return ""
+        if args[0] == "stop":
+            running.difference_update(args[1:])
+            return ""
+        if args[0] == "exec":
+            assert "db" in running
             return ""
         raise AssertionError(f"Unexpected Compose call: {args}")
 
     monkeypatch.setattr(reset_dev, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(reset_dev, "compose", fake_compose)
-    return data, config, calls
+    return data, config, calls, running
 
 
 def test_reset_clears_only_selected_local_directories(reset_environment, tmp_path, monkeypatch):
-    data, _, calls = reset_environment
+    data, _, calls, _ = reset_environment
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("keep")
@@ -64,13 +72,32 @@ def test_reset_clears_only_selected_local_directories(reset_environment, tmp_pat
     assert (outside / "keep.txt").read_text() == "keep"
     assert [args[0] for args, _ in calls].count("exec") == 1
     assert next(sql for args, sql in calls if args[0] == "exec") == reset_dev.RESET_SQL
-    order = [args[0] for args, _ in calls if args[0] in {"stop", "exec", "start"}]
-    assert order == ["stop", "exec", "start"]
-    assert next(args for args, _ in calls if args[0] == "start") == ("start", "app", "worker")
+    # A database that was running stays running.
+    assert all(args[0] not in {"up", "stop"} for args, _ in calls)
+
+
+def test_reset_starts_a_stopped_database_and_stops_it_again(reset_environment, monkeypatch):
+    _, _, calls, running = reset_environment
+    running.clear()
+    monkeypatch.setattr("builtins.input", lambda prompt: "RESET")
+    assert reset_dev.main() == 0
+    order = [args for args, _ in calls if args[0] in {"up", "exec", "stop"}]
+    assert [args[0] for args in order] == ["up", "exec", "stop"]
+    assert order[0] == ("up", "--detach", "--wait", "db") and order[-1] == ("stop", "db")
+    assert not running
+
+
+def test_reset_refuses_while_the_app_runs(reset_environment, monkeypatch):
+    data, _, calls, running = reset_environment
+    running.add("worker")
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected confirmation"))
+    assert reset_dev.main() == 1
+    assert (data / "tenants" / "original.txt").is_file()
+    assert all(args[0] not in {"exec", "up", "stop"} for args, _ in calls)
 
 
 def test_cancelled_reset_does_not_change_data(reset_environment, monkeypatch):
-    data, _, calls = reset_environment
+    data, _, calls, _ = reset_environment
     monkeypatch.setattr("builtins.input", lambda prompt: "no")
     assert reset_dev.main() == 1
     assert (data / "tenants" / "original.txt").is_file()
@@ -81,7 +108,7 @@ def test_cancelled_reset_does_not_change_data(reset_environment, monkeypatch):
 def test_reset_rejects_external_mount_and_symlink(
     reset_environment, tmp_path, monkeypatch, directory_name
 ):
-    data, config, calls = reset_environment
+    data, config, calls, _ = reset_environment
     config["services"]["worker"]["volumes"][0]["source"] = str(tmp_path / "elsewhere")
     monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected confirmation"))
     assert reset_dev.main() == 1
@@ -95,7 +122,8 @@ def test_reset_rejects_external_mount_and_symlink(
 
 
 def test_database_failure_does_not_delete_files(reset_environment, monkeypatch):
-    data, _, calls = reset_environment
+    data, _, calls, running = reset_environment
+    running.clear()
     original_compose = reset_dev.compose
 
     def fail_database(*args, input_text=""):
@@ -107,15 +135,15 @@ def test_database_failure_does_not_delete_files(reset_environment, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: "RESET")
     assert reset_dev.main() == 1
     assert (data / "tenants" / "original.txt").is_file()
-    # Stopped services are started again even when the reset fails.
-    assert [args[0] for args, _ in calls][-1] == "start"
+    # A database the reset started is stopped again even when the reset fails.
+    assert calls[-1][0] == ("stop", "db")
 
 
 @pytest.mark.parametrize("directory_name", reset_dev.DATA_DIRECTORIES)
 def test_reset_rechecks_directory_before_removing_files(
     reset_environment, tmp_path, monkeypatch, directory_name
 ):
-    data, _, _ = reset_environment
+    data, _, _, _ = reset_environment
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("keep")

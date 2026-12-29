@@ -1,7 +1,8 @@
 """The complete schema.
 
-Until Paperlark is first deployed this is the only migration: schema changes go
-here, and local databases are recreated with `scripts/reset_dev.py`.
+Until Paperlark is first deployed, schema changes usually go here, and local
+databases are recreated with `scripts/reset_dev.py`; small changes that should
+keep local data come as later migrations.
 """
 
 import json
@@ -21,6 +22,7 @@ TENANT_TABLES = (
     "settings", "attribute_keys", "contents", "documents", "folders", "memberships",
     "suggestions", "dismissed_folder_paths", "changes", "uploads", "step_runs", "analyses",
     "analysis_pages", "analysis_chunks", "analysis_attributes", "analysis_tags",
+    "users", "sessions",
 )
 # The role the application acts as: unlike the owner of the tables, it is subject to
 # row-level security. Must match APP_ROLE in paperlark/db/tenancy.py.
@@ -76,6 +78,45 @@ CREATE TABLE tenants (
     name text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 255),
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE users (
+    {TENANT},
+    id uuid NOT NULL,
+    -- Stored lowercase so sign-in ignores capitalization.
+    email text NOT NULL CHECK (
+        length(email) <= 254 AND email = lower(email)
+        AND email ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'
+    ),
+    password_hash text NOT NULL,
+    failed_attempts integer NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+    locked_until timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, id),
+    -- Unique across tenants: login finds the user's tenant from the email alone.
+    UNIQUE (email)
+);
+
+CREATE TABLE sessions (
+    {TENANT},
+    id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    token_hash text NOT NULL,
+    label text NOT NULL CHECK (length(btrim(label)) BETWEEN 1 AND 100),
+    kind text NOT NULL CHECK (kind IN ('browser', 'device')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, token_hash),
+    FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) ON DELETE CASCADE
+);
+
+-- Before login no tenant is bound, so row-level security hides every user. This
+-- runs as the table owner and reveals only which tenant an email belongs to.
+CREATE FUNCTION paperlark_login_tenant(login text) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT tenant_id FROM users WHERE email = login
+$$;
 
 -- Jobs ----------------------------------------------------------------------
 
@@ -405,7 +446,7 @@ CREATE TABLE analysis_pages (
 );
 CREATE INDEX analysis_pages_search_idx ON analysis_pages USING gin (search);
 
--- Must match DIMENSION in pipeline/steps/embeddings.py.
+-- Must match DIMENSION in core/embeddings.py.
 CREATE TABLE analysis_chunks (
     {TENANT},
     analysis_id uuid NOT NULL,

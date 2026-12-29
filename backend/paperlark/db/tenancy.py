@@ -80,12 +80,16 @@ def ensure(pool: ConnectionPool, slug: str, data_root: Path, name: str | None = 
             "SELECT id FROM tenants WHERE slug = %s", (slug,),
         ).fetchone()
     assert row is not None
-    directory = data_dir(data_root, row["id"])
+    create_data_dir(data_root, row["id"])
+    return row["id"]
+
+
+def create_data_dir(root: Path, tenant_id: UUID) -> None:
+    directory = data_dir(root, tenant_id)
     if not directory.exists():
         directory.mkdir(parents=True, exist_ok=True)
         sync_directory(directory.parent)
         sync_directory(directory.parent.parent)
-    return row["id"]
 
 
 def all_tenants(pool: ConnectionPool) -> list[Row]:

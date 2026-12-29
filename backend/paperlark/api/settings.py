@@ -1,4 +1,4 @@
-"""The owner's filing settings."""
+"""The tenant's name and filing settings."""
 
 import logging
 from typing import Any, Literal
@@ -8,11 +8,14 @@ from psycopg import Error
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field
 
-from paperlark.api.access import RequestHeader, require_dev_api, tenant_pool
+from paperlark.accounts import rename_tenant, tenant_name
+from paperlark.api.access import RequestHeader, require_authenticated, tenant_pool
 from paperlark.core.languages import LANGUAGES
-from paperlark.pipeline.profile import load_profile, save_profile
+from paperlark.pipeline.profile import (
+    DEFAULT_LANGUAGE, LanguageLocked, language_locked, load_profile, save_profile,
+)
 
-router = APIRouter(prefix="/settings", dependencies=[Depends(require_dev_api)])
+router = APIRouter(prefix="/settings", dependencies=[Depends(require_authenticated)])
 logger = logging.getLogger(__name__)
 
 
@@ -20,18 +23,25 @@ class SettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     language: Literal["de", "en"]
     profile: str = Field(default="", max_length=4000)
+    # The tenant's name; unchanged if left out.
+    name: str | None = Field(default=None, max_length=255, pattern=r".*\S.*")
 
 
 @router.get("")
 def get_settings(request: Request) -> dict[str, Any]:
     try:
         saved = load_profile(tenant_pool(request))
+        locked = language_locked(tenant_pool(request))
+        name = tenant_name(tenant_pool(request))
     except (Error, PoolTimeout):
         logger.exception("Could not load settings")
         raise HTTPException(status_code=503, detail="Settings database is unavailable") from None
     return {
-        "settings": saved or {"language": "de", "profile": "", "updated_at": None},
+        "name": name,
+        "settings": saved or {"language": DEFAULT_LANGUAGE, "profile": "", "updated_at": None},
         "saved": saved is not None,
+        # The language is fixed once the library holds a document.
+        "language_locked": locked,
         "languages": list(LANGUAGES),
     }
 
@@ -42,6 +52,10 @@ def update_settings(
 ) -> dict[str, Any]:
     try:
         save_profile(tenant_pool(request), body.language, body.profile)
+        if body.name is not None:
+            rename_tenant(tenant_pool(request), body.name)
+    except LanguageLocked as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except (Error, PoolTimeout):
         logger.exception("Could not save settings")
         raise HTTPException(status_code=503, detail="Settings database is unavailable") from None

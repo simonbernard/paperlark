@@ -6,7 +6,7 @@ from collections import Counter
 
 from psycopg import Connection
 
-from paperlark.pipeline import analysis, formats, vision
+from paperlark.pipeline import analysis, formats, profile, vision
 from paperlark.pipeline.archive import Original, load_original
 from paperlark.pipeline.step import Step, StepContext, Summary
 from paperlark.pipeline.store import Row
@@ -27,16 +27,19 @@ def sources(pages: tuple[Page, ...]) -> dict[str, int]:
     return dict(Counter(page.source for page in pages))
 
 
-class ExtractContent(Step[Original, tuple[Page, ...]]):
+class ExtractContent(Step[tuple[Original, str], tuple[Page, ...]]):
     name = "extract_content"
     failure = ("content_extraction_failed", "Could not extract content")
     detailed_errors = True
     summary = ContentSummary
 
-    def load(self, context: StepContext) -> Original:
-        return load_original(context.store, context.data_dir, context.upload.id)
+    def load(self, context: StepContext) -> tuple[Original, str]:
+        """The original, and the tenant's language for descriptions of image pages."""
+        original = load_original(context.store, context.data_dir, context.upload.id)
+        return original, profile.language(context.store.pool)
 
-    def run(self, context: StepContext, input: Original) -> tuple[Page, ...]:
+    def run(self, context: StepContext, input: tuple[Original, str]) -> tuple[Page, ...]:
+        input, language = input
         format = formats.get(input.content.format)
         if format is None or format.content is None:
             raise StepFailed(
@@ -52,7 +55,7 @@ class ExtractContent(Step[Original, tuple[Page, ...]]):
         pages = list(extracted.pages)
         model = context.settings.vision_model
         for number, jpeg in extracted.images:
-            reading = vision.read_page(context.models, model, jpeg)
+            reading = vision.read_page(context.models, model, jpeg, language)
             description = reading.description.strip()
             if isinstance(reading, vision.CutOffReading):
                 # Tells the facts model, and anyone reading the page, that text is missing.

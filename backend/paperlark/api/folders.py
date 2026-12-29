@@ -7,11 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from paperlark.api.access import (
-    RequestHeader, connection, library_errors, require_dev_api, transaction,
+    RequestHeader, connection, library_errors, require_authenticated, transaction,
 )
+from paperlark.api.paging import DEFAULT_LIMIT, Limit, position, respond
 from paperlark.library import documents, folders, knowledge
 
-router = APIRouter(prefix="/folders", dependencies=[Depends(require_dev_api)])
+router = APIRouter(prefix="/folders", dependencies=[Depends(require_authenticated)])
 # Deleting a folder that would move more documents to the trash needs confirmation.
 CONFIRM_ABOVE = 10
 
@@ -110,7 +111,11 @@ def delete_folder(
 
 
 @router.get("/{folder_id}/documents")
-def folder_documents(request: Request, folder_id: UUID) -> list[dict[str, Any]]:
+def folder_documents(
+    request: Request, folder_id: UUID, after: str | None = None, limit: Limit = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """A page of the folder's documents by name; pass `next` as `after` for the following page."""
+    start = position(after)
     with library_errors("list documents"), connection(request) as database:
         folders.get(database, folder_id)
-        return documents.list_folder(database, folder_id)
+        return respond(documents.list_folder(database, folder_id, start, limit), limit)

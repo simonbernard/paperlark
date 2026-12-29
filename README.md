@@ -2,7 +2,7 @@
 
 > Working title. Status: local development stack with uploads, separate
 > pipelines for documents and photos, self-filling folders, and separate
-> tenants; search, authentication, and the sync app are still planned.
+> tenants and authentication, and search; the sync app is still planned.
 
 AI-assisted document and photo archive for the home, open source.
 The following target picture includes features that are not implemented yet:
@@ -26,13 +26,23 @@ The following target picture includes features that are not implemented yet:
 
 ## Quick start (development)
 
+If you already have a development database from before authentication, the
+initial schema has changed and it must be reset before starting this version.
+The [reset](#resetting-local-development-data) deletes all library data and
+original files; back up anything you need first.
+
 ```bash
 cp .env.example .env
 # In .env, set POSTGRES_PASSWORD to a random hex value,
 # e.g. generated with: openssl rand -hex 32
 docker compose up -d --build
-# Interface: http://localhost:8080
+# Create the schema, then open http://localhost:8080: the first visit asks for the
+# name of your household, team, or organization and creates the first account.
 ```
+
+**The first-visit setup is unprotected:** while the installation has no user,
+anyone who can reach it can claim it. Complete the setup before making it
+reachable by others.
 
 Docker and the Compose plugin must be installed and running.
 `/api/health` checks that the API is running, `/api/ready` also checks the
@@ -40,8 +50,10 @@ database. `docker compose down` stops the stack; the database and model
 volumes and `./data` are kept. Do not change the database password after the
 first start without adapting the existing database.
 
-There is no authentication yet: the stack is meant for local development only,
-and the port is reachable via localhost only. Do not expose it publicly.
+Sign in with your email address and password; Paperlark finds your tenant from
+the email. The stack is still
+intended for local development: it binds to localhost and is not ready for
+public exposure. Remote access requires HTTPS and additional security measures.
 
 ### Development with automatic reload
 
@@ -50,10 +62,10 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build --watc
 ```
 
 Changes to the Python package restart the API and worker, changes to the
+migrations rebuild them (then reset local data), changes to the
 frontend rebuild the proxy. With `--profile local-ai-cpu` before `up`, Ollama
 starts as well. PostgreSQL is then reachable at `127.0.0.1:5435`
-(`POSTGRES_PORT` in `.env`). The development Compose file enables the API
-(`DEV_API_ENABLED`), which is otherwise disabled without authentication.
+(`POSTGRES_PORT` in `.env`).
 
 The API runs migrations on startup; the worker waits for the current schema.
 Until the first release there is only the initial migration
@@ -65,17 +77,43 @@ there, after which local data must be reset.
 Each tenant has its own library: documents, photos, folders, settings,
 attribute vocabulary, and files under `data/tenants/<tenant-id>/`. PostgreSQL
 row-level security keeps tenants apart; identical files are deduplicated only
-within a tenant. Until authentication exists, the development API serves one
-tenant, `DEV_TENANT` (default `default`), which it creates on startup. More
-tenants are created with:
+within a tenant. The first-visit setup creates the first tenant and its first
+user; add further tenants and their first users on the command line:
 
 ```bash
 docker compose exec app python -m paperlark.tenants create smith --name "Smith family"
 docker compose exec app python -m paperlark.tenants list
+docker compose exec app python -m paperlark.users create smith alice@example.com
+docker compose exec app python -m paperlark.users create smith bob@example.com
 ```
 
-To use another tenant in the interface, set `DEV_TENANT` to its slug and
-restart the app. The worker processes jobs of all tenants.
+Each user has a separate password and can access their tenant's entire library;
+there are no roles, so every user can also manage the users. In **Workspace**,
+invite someone by email address: Paperlark sends no email, but gives you a link
+to copy and share privately. It works once, for 7 days, and the recipient chooses their own
+password. A new link replaces the previous one; pending invitations can be
+revoked. Removing a user ends their sessions and withdraws the invitations they
+created; nobody can remove themselves.
+
+Users sign in with their email address, which is stored lowercase and must be
+unique across the installation, because login finds the tenant from it.
+Passwords must be at least 12 characters. The worker processes jobs of all
+tenants. If someone forgets their password, the operator can set a new one,
+which also signs them out everywhere:
+
+```bash
+docker compose exec app python -m paperlark.users reset-password alice@example.com
+```
+
+Browser sessions expire after 30 days. The **Account** page changes your
+password, which ends your other sessions, lists and revokes your sessions, and
+signs you out. Five failed login attempts temporarily lock that account for
+15 minutes. A future sync client can request a device session by posting
+`{"email":"alice@example.com","password":"...","kind":"device","label":"Laptop"}`
+to `/api/auth/login` with `X-Paperlark-Request: 1`. It must store the returned
+token in the OS credential store and send it as `Authorization: Bearer <token>`;
+device sessions remain valid until revoked. Never send credentials over an
+unencrypted remote connection.
 
 ### Resetting local development data
 
@@ -85,22 +123,26 @@ python3 scripts/reset_dev.py
 
 **Warning:** after you type `RESET`, the script drops the entire database
 schema with all data as well as `data/tenants` – including the original
-files. `.env`, other contents of `data`, and the model volume are kept. The
-Compose database must be running; the script stops running API and worker
-containers and starts them again afterwards.
+files. `.env`, other contents of `data`, and the model volume are kept. API
+and worker must be stopped first (`docker compose stop app worker`), otherwise
+the script refuses. It starts the database container itself if it isn't
+running and stops it again afterwards; the app recreates the schema when it
+next starts.
 
 ## Interface and API
 
 The interface has four areas: **Documents** (folder tree, inbox, unfiled
 documents, trash, details), **Media library** (gallery by month), **Uploads**
 (uploading and the result of each step, which can be rerun individually), and
-**Settings** (language and description of the owner).
+**Settings**, split into **Account** (password, signed-in devices, sign out) and
+**Workspace** (name, language and description of the owner, users).
 
 How files are received, analyzed, filed, and moved is described in
 [PIPELINE.md](docs/PIPELINE.md). The endpoints at a glance:
 
 | Endpoint | Purpose |
 |---|---|
+| `POST /api/auth/login`, `GET /api/auth/me`, `GET /api/auth/sessions`, `DELETE /api/auth/sessions/{id}` | Sign in and manage your sessions |
 | `POST /api/uploads?filename=…&library=documents\|photos` | Upload a file; optionally `folder`, `inbox`, `modified_at`. A new version names `document_id` and `expected_revision` instead. |
 | `GET /api/uploads/{id}`, `…/preview`, `POST …/steps/{step}` | State and result of each step, preview, run a single step (development) |
 | `GET`/`POST /api/folders`, `PATCH`/`DELETE /api/folders/{id}`, `GET …/documents` | Create, change, delete folders of both libraries (`?library=` filters), read their contents |
@@ -109,11 +151,18 @@ How files are received, analyzed, filed, and moved is described in
 | `PUT`/`DELETE /api/documents/{id}/folders/{folder_id}` | Put into or take out of a folder (a folder of the other library: move) |
 | `GET /api/suggestions/new-folders`, `POST …/accept`, `POST …/dismiss` | Accept or dismiss suggested new folders |
 | `GET /api/media?after=…`, `GET /api/media/months` | Photos newest first, months of the timeline |
+| `POST /api/search` | Search with one query (`{"q": …}`); returns the plan it was read into (filters, words, meaning) with results and passages. `mode`: `auto` (model for natural language), `rules` (at once without the model; `refine` says whether `auto` would differ), `plan` (run an edited `plan`); optionally `library`, `folder_id`, `inbox`, `deleted` (search the trash), `limit`, `offset` |
 | `GET /api/snapshot`, `GET /api/changes?since=…` | Initial state and change feed for a future sync client |
-| `GET`/`PUT /api/settings` | Language and description of the owner |
+| `GET`/`PUT /api/settings` | Tenant name, language, and description of the owner |
+| `GET`/`POST /api/auth/setup` | Whether the first-visit setup is open; create the first user |
+| `POST /api/auth/invitations/lookup`, `…/accept` | Read and accept an invitation |
+| `PUT /api/auth/password` | Change your password |
+| `GET /api/users`, `DELETE /api/users/{id}`, `GET`/`POST /api/users/invitations`, `DELETE …/{id}` | Manage users and invitations |
 
-Changing requests need the header `X-Paperlark-Request: 1` (protection against
-cross-site requests to localhost).
+Login and changing requests need the header `X-Paperlark-Request: 1` (protection
+against browser cross-site requests). Browser cookies are HttpOnly, SameSite
+Strict and Secure; use HTTPS for remote access (localhost is treated as secure
+by browsers). Health and readiness checks remain unauthenticated.
 
 ## Tests
 
@@ -146,8 +195,16 @@ pulled either way; a `MODEL_URL` in the shell overrides both.
 
 Paperlark needs an Ollama endpoint for its vision, text, and embedding models.
 `MODEL_URL` sets it, `VISION_MODEL` the model for pages and photos, `TEXT_MODEL`
-the one for facts and folder matching, `EMBEDDING_MODEL` the one for semantic
-search.
+the one for facts and folder matching, `SEARCH_MODEL` the one that reads search
+queries while you wait (defaults to `TEXT_MODEL`; a smaller one answers faster),
+`EMBEDDING_MODEL` the one for semantic search (`qwen3-embedding:4b`; longer
+vectors are cut to the 1024 values the database holds, which Qwen3 embeddings
+are trained for). After changing `EMBEDDING_MODEL`, embed existing documents
+again; until then they are found by words only:
+
+```bash
+docker compose exec app python -m paperlark.embeddings refresh
+```
 
 **On a Mac (recommended): Ollama as an app.** It uses the Mac's GPU and is many
 times faster than the container. Install or copy `Ollama.app` (it runs without
@@ -156,7 +213,7 @@ it, pull the models, and point Paperlark to it in `.env`:
 
 ```bash
 ~/Applications/Ollama.app/Contents/Resources/ollama pull qwen3.5:9b
-~/Applications/Ollama.app/Contents/Resources/ollama pull qwen3-embedding:0.6b
+~/Applications/Ollama.app/Contents/Resources/ollama pull qwen3-embedding:4b
 echo "MODEL_URL=http://host.docker.internal:11434" >> .env
 docker compose up -d
 ```

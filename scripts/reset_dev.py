@@ -8,13 +8,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Each tenant's archive, incoming, and failed files.
 DATA_DIRECTORIES = ("tenants",)
 
-# The whole schema goes; the API recreates it from the migration when it starts.
+# The whole schema goes; the API recreates it from the migration when it next starts.
 RESET_SQL = """
 SET lock_timeout = '5s';
 SET statement_timeout = '30s';
 DROP SCHEMA public CASCADE;
 CREATE SCHEMA public;
 """
+# They use the database and the files, so they must be stopped; the database itself is started
+# for the reset if it isn't running.
 SERVICES = ("app", "worker")
 
 
@@ -54,8 +56,11 @@ def check_preconditions() -> Path:
             or Path(mounts[0]["source"]).resolve() != data.resolve()
         ):
             raise ValueError(f"{service} must use the repository's ./data directory")
-    if not compose("ps", "--all", "--quiet", "--status", "running", "db").strip():
-        raise ValueError("The Compose database must be running")
+    services = running_services()
+    if services:
+        raise ValueError(
+            f"{' and '.join(services)} still running; stop them first: docker compose stop {' '.join(services)}"
+        )
     return data
 
 
@@ -75,11 +80,12 @@ def clear_files(data: Path) -> None:
                 shutil.rmtree(entry)
 
 
+def running(service: str) -> bool:
+    return bool(compose("ps", "--quiet", "--status", "running", service).strip())
+
+
 def running_services() -> list[str]:
-    return [
-        service for service in SERVICES
-        if compose("ps", "--quiet", "--status", "running", service).strip()
-    ]
+    return [service for service in SERVICES if running(service)]
 
 
 def main() -> int:
@@ -92,14 +98,16 @@ def main() -> int:
         for name in DATA_DIRECTORIES:
             print(f"  {data / name}")
         print("Originals are included. .env and the model volume are retained.")
-        print("App and worker are stopped meanwhile; the app recreates the schema on start.")
+        print("The app recreates the schema when it next starts.")
         if input("Type RESET to continue: ") != "RESET":
             print("Reset cancelled.")
             return 1
         data = check_preconditions()
-        services = running_services()
-        if services:
-            compose("stop", *services)
+        # Only the database is needed; it is left as it was found.
+        started = not running("db")
+        if started:
+            print("Starting the database...")
+            compose("up", "--detach", "--wait", "db")
         try:
             compose(
                 "exec", "-T", "db", "sh", "-c",
@@ -109,9 +117,9 @@ def main() -> int:
             print("Database schema removed. Clearing files...")
             clear_files(data)
         finally:
-            if services:
-                compose("start", *services)
-        print("Reset complete." + ("" if services else " Start the app to recreate the schema."))
+            if started:
+                compose("stop", "db")
+        print("Reset complete. Start the app to recreate the schema.")
         return 0
     except (OSError, EOFError, ValueError, KeyError, RuntimeError) as exc:
         print(f"Reset failed: {exc}", file=sys.stderr)

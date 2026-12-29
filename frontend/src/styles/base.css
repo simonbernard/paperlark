@@ -1,0 +1,51 @@
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  color: var(--color-ink);
+  background: var(--color-background);
+  font-family: var(--font-body);
+  font-size: var(--type-body);
+}
+
+/* Hidden on screen but still read by assistive technology. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Slim scrollbars without a track, so scrolling panels keep their clean edges. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+/* Safari ignores the properties above. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--color-line-strong);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--color-placeholder); }
+
+/* Scroll areas at a card's edge: the bar only shows while the pointer or focus is inside. */
+.quiet-scroll { scrollbar-color: transparent transparent; }
+.quiet-scroll:hover, .quiet-scroll:focus-within { scrollbar-color: var(--color-line-strong) transparent; }
+.quiet-scroll::-webkit-scrollbar-thumb { background-color: transparent; }
+.quiet-scroll:hover::-webkit-scrollbar-thumb,
+.quiet-scroll:focus-within::-webkit-scrollbar-thumb { background-color: var(--color-line-strong); }
+
+/* The content of a page in the main panel, centred at the shared width. */
+.page {
+  width: 100%;
+  max-width: calc(var(--page-width) + 2 * var(--page-gutter));
+  margin-inline: auto;
+  padding: 2rem var(--page-gutter) 3rem;
+}

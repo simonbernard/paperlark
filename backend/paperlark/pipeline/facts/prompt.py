@@ -15,7 +15,7 @@ from paperlark.pipeline.types import Page
 PROMPTS = Path(__file__).parent.parent / "prompts"
 # Raise when a prompt or its answer rules change; recorded with each analysis.
 DOCUMENT_PROMPT_VERSION = 14
-PHOTO_PROMPT_VERSION = 10
+PHOTO_PROMPT_VERSION = 11
 DOCUMENT_PROMPT = Template((PROMPTS / "document_facts.md").read_text(encoding="utf-8"))
 PHOTO_PROMPT = Template((PROMPTS / "photo_facts.md").read_text(encoding="utf-8"))
 MAX_TEXT_CHARACTERS = 12_000

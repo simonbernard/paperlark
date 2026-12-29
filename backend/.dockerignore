@@ -5,3 +5,5 @@ __pycache__
 .venv
 venv
 *.egg-info
+# Tests run from scripts/test.sh with the repository mounted, never from the image.
+tests

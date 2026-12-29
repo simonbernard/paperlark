@@ -7,6 +7,8 @@ from paperlark.core.config import Settings
 from paperlark.pipeline import formats
 from paperlark.pipeline.archive import Original, archive_upload, read_original, read_preview
 from paperlark.pipeline.step import StepContext
+from paperlark.pipeline.steps.documents.content import ExtractContent
+from paperlark.pipeline.steps.photos.describe import DescribePhoto
 from paperlark.pipeline.types import ContentRef, Upload
 
 SETTINGS = Settings(database_url="unused")
@@ -31,8 +33,11 @@ class Archived:
         settings = settings.model_copy(update={"data_dir": data_dir})
         self.context = StepContext(upload, settings, models, None, None, data_dir)  # type: ignore[arg-type]
 
-    def run(self, step):
+    def run(self, step, language="de"):
+        """Runs a step that reads the original; the vision steps also take the tenant's language."""
         original = Original(self.content, read_original(self.data_dir, self.content))
+        if isinstance(step, (ExtractContent, DescribePhoto)):
+            return step.run(self.context, (original, language))
         return step.run(self.context, original)
 
     def preview(self, result):

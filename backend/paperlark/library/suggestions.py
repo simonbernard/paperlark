@@ -108,9 +108,9 @@ def proposed_paths(connection: Connection[Row], exclude: UUID | None = None) -> 
     return sorted(seen.values(), key=str.lower)
 
 
-def open_documents(connection: Connection[Row]) -> list[Row]:
-    """The documents nobody decided on yet, with their suggestions."""
-    rows = documents.list_open(connection)
+def open_documents(connection: Connection[Row], after: list[str] | None, limit: int) -> list[Row]:
+    """A page of the documents nobody decided on yet, with their suggestions."""
+    rows = documents.list_open(connection, after, limit)
     shown = visible(connection, [row["id"] for row in rows])
     return [{**row, "suggestions": shown.get(row["id"], [])} for row in rows]
 

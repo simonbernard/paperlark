@@ -4,8 +4,6 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
 
   app:
-    environment:
-      DEV_API_ENABLED: "true"
     develop:
       watch:
         - action: sync+restart
@@ -15,6 +13,8 @@ services:
           path: ./backend/pyproject.toml
         - action: rebuild
           path: ./backend/Dockerfile
+        - action: rebuild
+          path: ./backend/migrations
 
   worker:
     develop:
@@ -26,6 +26,8 @@ services:
           path: ./backend/pyproject.toml
         - action: rebuild
           path: ./backend/Dockerfile
+        - action: rebuild
+          path: ./backend/migrations
 
   proxy:
     develop:

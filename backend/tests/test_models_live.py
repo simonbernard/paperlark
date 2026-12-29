@@ -31,7 +31,7 @@ from paperlark.pipeline.facts.answer import (
 from paperlark.pipeline.facts.prompt import (
     CORE_KEYS, AttributeKey, FactsInput, render_document_prompt, render_photo_prompt,
 )
-from paperlark.pipeline.steps.embeddings import query_vector, vectors
+from paperlark.core.embeddings import query_vector, vectors
 from paperlark.pipeline.types import Page
 from paperlark.pipeline.vision import describe_photo, read_page
 
@@ -125,8 +125,8 @@ def facts_input(text: str, description: str | None = None) -> FactsInput:
 
 
 def test_vision_reads_a_page_and_describes_a_photo(models):
-    photo = timed("vision photo", lambda: describe_photo(models, SETTINGS.vision_model, landscape_image()))
-    receipt = timed("vision receipt", lambda: read_page(models, SETTINGS.vision_model, receipt_image()))
+    photo = timed("vision photo", lambda: describe_photo(models, SETTINGS.vision_model, landscape_image(), "de"))
+    receipt = timed("vision receipt", lambda: read_page(models, SETTINGS.vision_model, receipt_image(), "de"))
     assert photo.description.strip()
     assert "12,50" in receipt.visible_text or "12.50" in receipt.visible_text
 

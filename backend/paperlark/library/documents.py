@@ -544,42 +544,99 @@ LIST_COLUMNS = """
 """
 
 
-def list_folder(connection: Connection[Row], folder_id: UUID) -> list[Row]:
+@dataclass(frozen=True)
+class Order:
+    """A listing's sort as SQL expressions with their types; the last one makes it unique.
+
+    Pages continue after a position: the sort values of the last row seen, as text. Every
+    listing selects them as `position`, which the API turns into its cursor.
+    """
+
+    columns: tuple[tuple[str, str], ...]
+    descending: bool = False
+
+    def by(self) -> str:
+        direction = "DESC" if self.descending else "ASC"
+        return ", ".join(f"{expression} {direction}" for expression, _ in self.columns)
+
+    def position(self) -> str:
+        return "ARRAY[" + ", ".join(f"({expression})::text" for expression, _ in self.columns) + "] AS position"
+
+    def after(self, position: list[str] | None) -> tuple[str, tuple[Any, ...]]:
+        """A condition for the rows after `position`, and its parameters."""
+        if position is None:
+            return "true", ()
+        if len(position) != len(self.columns):
+            raise ValueError("Invalid cursor")
+        try:
+            values = tuple(PARSE[kind](value) for (_, kind), value in zip(self.columns, position))
+        except (TypeError, ValueError):
+            raise ValueError("Invalid cursor") from None
+        expressions = ", ".join(expression for expression, _ in self.columns)
+        placeholders = ", ".join(f"%s::{kind}" for _, kind in self.columns)
+        return f"({expressions}) {'<' if self.descending else '>'} ({placeholders})", values
+
+
+# A cursor comes from the client, so its values are checked before they reach SQL.
+PARSE = {"timestamptz": datetime.fromisoformat, "date": date.fromisoformat, "uuid": UUID, "text": str}
+
+NEWEST = Order((("d.created_at", "timestamptz"), ("d.id", "uuid")), descending=True)
+BY_NAME = Order((("lower(m.filename)", "text"), ("d.id", "uuid")))
+TRASHED = Order((("d.deleted_at", "timestamptz"), ("d.id", "uuid")), descending=True)
+TAKEN = Order((("d.taken_on", "date"), ("d.created_at", "timestamptz"), ("d.id", "uuid")), descending=True)
+
+
+def page(
+    connection: Connection[Row], source: str, condition: str, params: tuple[Any, ...], order: Order,
+    after: list[str] | None, limit: int, columns: str = "d.filename AS name",
+) -> list[Row]:
+    """Up to `limit` + 1 rows after `after`; the extra row tells that another page follows."""
+    position, position_params = order.after(after)
     return connection.execute(
         f"""
-        SELECT {LIST_COLUMNS}, m.filename AS name, m.kind AS membership, m.reason
-        FROM memberships AS m
-        JOIN documents AS d ON d.id = m.document_id
-        JOIN contents AS c ON c.id = d.content_id
-        WHERE m.folder_id = %s AND {ACTIVE} AND d.deleted_at IS NULL
-        ORDER BY lower(m.filename)
+        SELECT {LIST_COLUMNS}, {columns}, {order.position()}
+        FROM {source}
+        WHERE {condition} AND {position}
+        ORDER BY {order.by()}
+        LIMIT %s
         """,
-        (folder_id,),
+        (*params, *position_params, limit + 1),
     ).fetchall()
 
 
-def list_where(connection: Connection[Row], condition: str, order: str = "lower(d.filename)") -> list[Row]:
-    return connection.execute(
-        f"""
-        SELECT {LIST_COLUMNS}, d.filename AS name
-        FROM documents AS d JOIN contents AS c ON c.id = d.content_id
-        WHERE {condition} ORDER BY {order}
-        """
-    ).fetchall()
+DOCUMENTS = "documents AS d JOIN contents AS c ON c.id = d.content_id"
 
 
-def list_open(connection: Connection[Row]) -> list[Row]:
-    return list_where(connection, open_condition(), "d.created_at DESC, d.id")
-
-
-def list_inbox(connection: Connection[Row]) -> list[Row]:
-    return list_where(
-        connection, "d.inbox AND d.deleted_at IS NULL", "d.created_at DESC",
+def list_folder(connection: Connection[Row], folder_id: UUID, after: list[str] | None, limit: int) -> list[Row]:
+    return page(
+        connection,
+        "memberships AS m JOIN documents AS d ON d.id = m.document_id JOIN contents AS c ON c.id = d.content_id",
+        f"m.folder_id = %s AND {ACTIVE} AND d.deleted_at IS NULL", (folder_id,), BY_NAME, after, limit,
+        "m.filename AS name, m.kind AS membership, m.reason",
     )
 
 
-def list_trash(connection: Connection[Row]) -> list[Row]:
-    return list_where(connection, "d.deleted_at IS NOT NULL", "d.deleted_at DESC")
+def list_open(connection: Connection[Row], after: list[str] | None, limit: int) -> list[Row]:
+    return page(connection, DOCUMENTS, open_condition(), (), NEWEST, after, limit)
+
+
+def in_library(library: Library | None) -> tuple[str, tuple[Any, ...]]:
+    """A condition limiting a listing to one library; None keeps both."""
+    return ("true", ()) if library is None else ("d.library = %s", (library,))
+
+
+def list_inbox(
+    connection: Connection[Row], library: Library | None, after: list[str] | None, limit: int,
+) -> list[Row]:
+    condition, params = in_library(library)
+    return page(connection, DOCUMENTS, f"d.inbox AND d.deleted_at IS NULL AND {condition}", params, NEWEST, after, limit)
+
+
+def list_trash(
+    connection: Connection[Row], library: Library | None, after: list[str] | None, limit: int,
+) -> list[Row]:
+    condition, params = in_library(library)
+    return page(connection, DOCUMENTS, f"d.deleted_at IS NOT NULL AND {condition}", params, TRASHED, after, limit)
 
 
 def detail(connection: Connection[Row], document_id: UUID) -> Row:
@@ -594,6 +651,23 @@ def detail(connection: Connection[Row], document_id: UUID) -> Row:
         """,
         (document.analysis_id, document.content_id),
     ).fetchone()
+    # What the current analysis read from the document; the most telling facts first.
+    facts = connection.execute(
+        """
+        SELECT a.key, a.value, k.value_type, k.labels FROM analysis_attributes AS a
+        JOIN attribute_keys AS k ON k.key = a.key
+        WHERE a.analysis_id = %s
+        ORDER BY array_position(ARRAY['document_type', 'document_date', 'partner'], a.key),
+                 k.labels->>'en'
+        """,
+        (document.analysis_id,),
+    ).fetchall() if document.analysis_id else []
+    tags = [
+        row["tag"] for row in connection.execute(
+            "SELECT tag FROM analysis_tags WHERE analysis_id = %s ORDER BY lower(tag)",
+            (document.analysis_id,),
+        ).fetchall()
+    ] if document.analysis_id else []
     paths = {folder.id: folder.path for folder in folders.all_folders(connection)}
     memberships = connection.execute(
         """
@@ -609,6 +683,8 @@ def detail(connection: Connection[Row], document_id: UUID) -> Row:
         "analyzed": document.analysis_id is not None,
         "deleted_at": document.deleted_at, "created_at": document.created_at,
         "content": content,
+        "facts": facts,
+        "tags": tags,
         "memberships": sorted(
             ({**row, "path": paths.get(row["folder_id"])} for row in memberships),
             key=lambda row: (row["path"] or "").lower(),
@@ -616,21 +692,35 @@ def detail(connection: Connection[Row], document_id: UUID) -> Row:
     }
 
 
-def media(
-    connection: Connection[Row], after: tuple[date, datetime, UUID] | None, limit: int,
-) -> list[Row]:
-    """Photos, newest first; `after` is the (day, created, id) of the last photo seen."""
-    condition = "true" if after is None else "(d.taken_on, d.created_at, d.id) < (%s, %s, %s)"
+def pages(connection: Connection[Row], document_id: UUID) -> list[Row]:
+    """The text and, for images, the description of each page of the current analysis."""
+    document = get(connection, document_id, include_deleted=True)
+    if document.analysis_id is None:
+        return []
     return connection.execute(
-        f"""
-        SELECT {LIST_COLUMNS}, d.filename AS name
-        FROM documents AS d JOIN contents AS c ON c.id = d.content_id
-        WHERE d.library = 'photos' AND d.deleted_at IS NULL AND {condition}
-        ORDER BY d.taken_on DESC, d.created_at DESC, d.id DESC
-        LIMIT %s
+        """
+        SELECT page, text, description, source FROM analysis_pages
+        WHERE analysis_id = %s ORDER BY page
         """,
-        (*(after or ()), limit),
+        (document.analysis_id,),
     ).fetchall()
+
+
+def media(
+    connection: Connection[Row], after: list[str] | None, limit: int, folder_id: UUID | None = None,
+) -> list[Row]:
+    """Photos, newest first; with a folder, only those in it and its subfolders."""
+    within, params = "true", ()
+    if folder_id is not None:
+        within = f"""EXISTS (
+            SELECT 1 FROM memberships AS m
+            WHERE m.document_id = d.id AND m.folder_id = ANY(%s) AND {ACTIVE}
+        )"""
+        params = (folders.subtree(connection, folder_id),)
+    return page(
+        connection, DOCUMENTS, f"d.library = 'photos' AND d.deleted_at IS NULL AND {within}", params,
+        TAKEN, after, limit,
+    )
 
 
 def media_months(connection: Connection[Row]) -> list[Row]:

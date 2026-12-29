@@ -107,6 +107,13 @@ class Runner:
             "upload_id": str(upload_id),
             "origin": row["origin"],
             "library": row["library"],
+            # Where it goes: a folder path, the inbox, or a document it updates; else the root.
+            "folder_path": row["folder_path"],
+            "inbox": row["inbox"],
+            "target_document_id": row["target_document_id"],
+            # The document it created or updated, once registered.
+            "document_id": row["document_id"],
+            "created_at": row["created_at"],
             "original_filename": row["original_filename"],
             "size_bytes": row["size_bytes"],
             "declared_mime_type": row["declared_mime_type"],

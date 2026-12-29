@@ -188,12 +188,14 @@ class VisionClientTests(unittest.TestCase):
             self.assertEqual(body["options"], {"temperature": 0, "num_predict": 4096})
             self.assertEqual(set(body["format"]["required"]), {"visible_text", "description"})
             self.assertIn("original language", body["prompt"])
+            # The description is written in the tenant's language, the text kept as it is.
+            self.assertIn("describe in German", body["prompt"])
             return self.respond({"response": json.dumps(
                 {"visible_text": "Rechnung\n12,50 €", "description": "Logo"}
             )})
 
         with patch("paperlark.core.models.urllib.request.urlopen", side_effect=fake_urlopen):
-            result = read_page(CLIENT, SETTINGS.vision_model, b"jpeg")
+            result = read_page(CLIENT, SETTINGS.vision_model, b"jpeg", "de")
         self.assertEqual(result, PageReading(visible_text="Rechnung\n12,50 €", description="Logo"))
 
     def test_a_reading_stopped_at_the_limit_keeps_its_text_so_far(self):
@@ -202,7 +204,7 @@ class VisionClientTests(unittest.TestCase):
             "paperlark.core.models.urllib.request.urlopen",
             return_value=self.respond({"response": partial, "done_reason": "length"}),
         ):
-            result = read_page(CLIENT, SETTINGS.vision_model, b"jpeg")
+            result = read_page(CLIENT, SETTINGS.vision_model, b"jpeg", "de")
         self.assertIsInstance(result, CutOffReading)
         self.assertEqual((result.visible_text, result.description), ("Seite 1\nimmer weiter ", ""))
 
@@ -220,7 +222,7 @@ class VisionClientTests(unittest.TestCase):
                     return_value=self.respond(response),
                 ):
                     with self.assertRaisesRegex(ValueError, "invalid response") as error:
-                        read_page(CLIENT, SETTINGS.vision_model, b"jpeg")
+                        read_page(CLIENT, SETTINGS.vision_model, b"jpeg", "de")
                 self.assertNotIn("private text", str(error.exception))
 
 

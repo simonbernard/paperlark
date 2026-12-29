@@ -39,8 +39,8 @@ semantic search as well as questions with verifiable sources are planned.
 
 ## 2. Current state
 
-The current state is a local development stack, not a production-ready,
-authenticated application:
+The current state is an authenticated local development stack, not a
+production-ready application:
 
 - Compose starts proxy, FastAPI app, PostgreSQL, and worker; an Ollama profile
   is optional. The proxy is bound to `localhost`. API and worker use the same
@@ -50,26 +50,33 @@ authenticated application:
   and resumption.
 - One installation hosts several tenants, each with a separate library (for
   example one per family); PostgreSQL row-level security and separate data
-  directories keep them apart (section 4.3). Authentication does not exist
-  yet: until it does, the dev API serves one tenant chosen by `DEV_TENANT`
-  (default `default`), which is created at API start. Further tenants are
-  created with `python -m paperlark.tenants create SLUG [--name NAME]` and
-  listed with `python -m paperlark.tenants list` (run in the app container).
-  Users and login come with authentication.
+  directories keep them apart (section 4.3). While no user exists, the first
+  visit to the interface names the tenant and creates the first account; this
+  setup is deliberately unprotected. Further tenants are created with
+  `python -m paperlark.tenants create SLUG [--name NAME]`, and their first
+  users with `python -m paperlark.users create SLUG EMAIL` (run in the app
+  container). Each user has a password and access to their tenant's entire
+  library. There are no roles: every user invites others with single-use,
+  expiring links and removes them.
+  Users sign in with an email address, unique across the installation: login
+  finds the tenant from it. Browser cookies and device bearer tokens authenticate
+  tenant-bound sessions; device tokens are revocable.
 - The former inbox photo pipeline has been removed; its image analysis became
   step 4 of the new pipeline. Files now enter the system only through upload.
 - The simple UI uploads files, shows the latest uploads with state and
   location, allows starting individual steps for development, and maintains
   the settings.
-- Search, self-filling folders, the media library by date, the app for
-  synchronization and quick search, and authentication are **not yet
-  implemented**. The PostgreSQL image
-  includes pgvector; this does not mean that vector search is already set up.
+- `POST /api/search` searches the library with one query (section 7.1); the
+  web UI searches the document library from the home page (`/search?q=…`) and
+  within the inbox, the trash, the archive, or a folder in place
+  (`/archive/<path>?q=…`), shows the
+  plan as removable chips and suggested filters as chips to add; photos are not
+  searched there. Self-filling folders, the media library by date, the
+  app for synchronization and quick search are **not yet implemented**.
 - `POST /api/uploads` stores size-limited uploads durably under
   `data/tenants/<tenant-id>/uploads/<upload-id>/`, registers the receipt
   reference, and enqueues, in the same transaction, a job that the worker
-  processes step by step. Without authentication the API is disabled by
-  default (`DEV_API_ENABLED`). New uploads name their library (`library`);
+  processes step by step. New uploads name their library (`library`);
   without a folder they are sorted into it automatically (inbox), with
   `folder` they go into that existing folder; uploads never create folders
   except photo date folders. Step 1 detects and validates formats with
@@ -91,8 +98,8 @@ authenticated application:
   and are assigned to matching folders in step 7 (section 6).
   For photos, step 4 has the vision model describe them, step 5 determines
   attributes and tags with its own prompt, and step 6 places them in the photo
-  folder or date folder. Both finally embed text chunks per page for semantic
-  search. Each step is a class with load, processing without database, and
+  folder or date folder. Both finally embed text chunks per page, and one
+  chunk with the facts and tags, for semantic search. Each step is a class with load, processing without database, and
   save; a shared runner (`pipeline/runner.py`) executes the pipeline of a
   run's library, requires completed predecessors, locks per run and content,
   and records errors.
@@ -133,8 +140,7 @@ model calls run outside open database transactions.
 | `db` | PostgreSQL, job queue, and future domain data and search indexes |
 | `ollama-cpu` | optional local model |
 
-Web upload puts files into background processing; until authentication exists
-it is enabled only locally. The cross-platform app is later to synchronize a
+Web upload puts files into background processing. The cross-platform app is later to synchronize a
 local folder through the API (section 6.4). WebDAV is not planned. Public or
 shared access requires authentication, permissions, and a suitable secure
 transport.
@@ -262,6 +268,7 @@ Guidelines:
 | Table | Contents | Step |
 |---|---|---|
 | `tenants` | Tenants of the installation: ID, slug, name; each has its own library and data directory | Setup |
+| `users`, `sessions`, `invitations` | Sign-in: email and password hash, hashed session tokens, pending single-use invitations | Setup |
 | `jobs` | PostgreSQL job queue with leases | Infrastructure |
 | `uploads` | One run: upload or move (`origin`), original name, size, declared MIME type, library of the pipeline, target (folder, inbox, or document with expected revision), modification time at the client, detected format, state, references to content and document | all |
 | `step_runs` | Status, error, and summary per run and step | all |
@@ -279,7 +286,7 @@ Guidelines:
 | `changes` | Gapless change feed for documents, memberships, and folders | all |
 | `analysis_attributes` | Attributes per analysis including document type, date on the document, amounts and currency, additionally as date or number | 5 |
 | `analysis_tags` | Tags per analysis | 5 |
-| `analysis_chunks` | Text chunks per page with embedding (`vector(1024)`, HNSW index for cosine) and model | last |
+| `analysis_chunks` | Text chunks per page, and one without a page holding the facts and tags, with embedding (`vector(1024)`, HNSW index for cosine) and model | last |
 
 Every transaction that changes the library first takes the tenant's shared
 lock (an advisory lock per tenant), so that change feed entries become visible
@@ -374,13 +381,17 @@ recognized reliably:
 - **Tags** for topics across partners, such as a project or an event.
 
 Features serve search, filtering, and matching against folders; they do not
-determine a fixed location. `settings.language` determines the language of
-file name suggestions and tags, `settings.profile` freely describes whom the
+determine a fixed location. `settings.language` is the tenant's language:
+everything Paperlark writes is in it, so it stays consistent and searches in
+it find all of it: descriptions of photos and image pages, attribute values,
+tags, and file name suggestions. Text read from a document keeps its own
+language. The language is fixed once the library holds a document (also one in
+the trash); a later job may translate what was written to change it, without
+running the vision model again. `settings.profile` freely describes whom the
 archive belongs to; it helps with documents (who is the partner) but is not
-given for photos, where models pinned family names on strangers. Both are
-optional and set per tenant. Proper names of
-partners are not translated; attribute keys have labels per language, and the
-frontend translates document types.
+given for photos, where models pinned family names on strangers. Both are set
+per tenant. Proper names of partners are not translated; attribute keys have
+labels per language, and the frontend translates document types.
 
 ### 6.2 Folders are questions
 
@@ -629,11 +640,86 @@ completeness. A normal top-k search must not be presented as proof of having
 found really *all* matches; a more thorough check may be more extensive and
 slower.
 
-PostgreSQL full-text search and pgvector are planned, along with a suitable
-combination of the results, such as Reciprocal Rank Fusion. Details on models,
-indexing, thresholds, and quality will be decided based on tests.
 Multilinguality and exact search for names and invoice numbers must be taken
-into account.
+into account. Thresholds and quality are to be tuned with the test corpus.
+
+### 7.1 One query, a visible plan
+
+The user types any text into one box; the server decides which of hard
+filters, full-text, and semantic search to use. Neither the model nor the
+client writes SQL: every query becomes a typed **search plan**
+(`search/plan.py`), and only that plan is turned into parameterized SQL under
+row-level security. The response returns the plan with the results, so the
+client shows it, for example as removable chips, and sends an edited plan back
+(`mode: "plan"`) without asking the model again.
+
+A plan consists of:
+
+- **Filters** that must all hold: text attributes (containing the value or
+  spelled similarly, via trigrams), date and number attributes within a range,
+  document types, tags, folder with subfolders, library, and the document's
+  date (the date it states, else the day a photo was taken, else the day it
+  arrived).
+- **Exact phrases** that must occur in the text, the file name, or an
+  attribute value, such as an invoice number.
+- **Words** that rank by full text and by file name and attribute values,
+  each only as a whole word ("men" does not find "Menge"); search by meaning
+  finds the variants.
+- **Meaning**, a phrase in the tenant's language that ranks text chunks,
+  including the facts chunk, by embedding similarity; the model also adds
+  words in the tenant's language to a query written in another one.
+- A sort order: relevance, newest, or oldest.
+- **Suggested filters** that are offered, not applied. The response lists
+  those that would keep some but not all results, with how many each keeps
+  (`suggestions`); the client applies one by moving it into the filters, and a
+  removed filter returns to the suggestions.
+
+Interpretation (`search/rules.py`, `search/planner.py`):
+
+- **Rules** read `"exact phrases"` (also in typographic quotes), which always
+  hold, and tokens with digits such as invoice numbers as exact phrases,
+  except dates and amounts followed by a currency. A query with at most one
+  other word and no date needs no model. There is no field syntax; the model
+  reads dates (also relative ones and in any language), partners, types, and
+  amounts from plain language.
+- **The search model** (`SEARCH_MODEL`, by default the text model) reads
+  what remains if it has two or more words: it receives today's date,
+  document types, attribute keys, folders, frequent tags and partners, and
+  answers in a flat schema. Conditions are only what the query states in so
+  many words; what its topic hints at, such as a fitting partner, tag, or
+  type, becomes a suggestion. Conditions that name nothing known are dropped
+  and reported (`dropped`). A tag, and a partner or folder the query does not
+  mention, becomes a suggestion: small models otherwise take
+  them from the lists when the query only touches the topic, and as filters
+  they would hide what the user is looking for. If the model or the
+  embedding fails, search continues without it and reports this in
+  `notices`. A request scoped to one library silently leaves out library conditions.
+
+Execution: `search/conditions.py` turns scope, filters, and exact phrases
+into SQL conditions that select the candidates; `search/execute.py` ranks
+them. Among the candidates, three lists of at most 100 documents each are
+fused with Reciprocal Rank Fusion (k = 60): pages by full text (`simple`
+configuration, any word), file names and attribute values containing the
+words (`paperlark_words`, a GIN-indexed split into whole words, so
+"Versicherungs-AG" holds "ag"), and text chunks by cosine similarity of the
+current embedding model (HNSW with iterative scan, a minimum similarity per
+model: 0.47 for `qwen3-embedding:4b`, measured on a small sample in
+`tests/test_embedding_models_live.py`). A plan
+without words or meaning lists all matching documents by date. A plan with
+filters but without words lists every match too; its meaning only orders
+them, so a meaning that merely restates the filters ("alle Bestellungen aus
+2026") hides nothing. Such lists are paged in SQL. Newest or oldest first
+applies only where the query asks for it ("letzte", "neueste", "latest"; not
+"letztes Jahr"). Suggested filters are counted in one query. A result
+(`search/results.py`) carries its name, folders, and one passage with
+highlight ranges: the best full-text page, else the most similar chunk.
+
+The web UI asks with mode `rules` first and shows those results at once; if
+the response says the model would read the query (`refine`), it asks again
+with mode `auto` and replaces them with the model's plan and results.
+
+Open: a thorough mode that has the model assess candidates, relaxing a model
+plan that finds nothing, and caching plans.
 
 ## 8. Models and security
 
@@ -641,15 +727,20 @@ In the long term, text, vision, and embedding models can be configured
 separately. Today one Ollama endpoint is configured for the vision model.
 Interfaces for other providers and possibly OpenAI-compatible endpoints are
 yet to be implemented. Per result, model, prompt/extraction version, and
-provenance should be traceable; on an embedding model change, affected indexes
-must be rebuildable.
+provenance should be traceable. The embedding model is `qwen3-embedding:4b`,
+its vectors cut to the 1024 values the column holds (it separated as well as at
+its full 2560 and clearly better than the 0.6b model and bge-m3 in the
+comparison test). After a change of the embedding model,
+`python -m paperlark.embeddings refresh` embeds existing documents again;
+search uses only chunks of the configured model.
 
 Documents and model responses are untrusted: validate structured outputs, do
 not execute document instructions, and give processing resource limits. Do
 not log credentials, model prompts, or document contents. Cloud use requires a
-deliberate privacy decision. Authentication, authorization, backups,
-recovery, and secure remote access must be implemented before production
-release; a folder structure does not replace these measures.
+deliberate privacy decision. Authentication and tenant isolation are present,
+but further security hardening, backups, recovery, and secure remote access are
+required before production release; a folder structure does not replace these
+measures.
 
 ## 9. Later stages and open decisions
 
@@ -669,5 +760,5 @@ To be clarified before the respective implementations:
 - OCR engine, supported formats, and quality thresholds;
 - Model providers, search models, evaluation methods, and limits of thorough
   searches;
-- Users, authentication, and permissions within a tenant;
+- Fine-grained permissions within a tenant;
 - License and scope of optional integrations.

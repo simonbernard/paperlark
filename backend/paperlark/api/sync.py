@@ -4,10 +4,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from paperlark.api.access import connection, library_errors, require_dev_api
+from paperlark.api.access import connection, library_errors, require_authenticated
 from paperlark.library import changes, folders
 
-router = APIRouter(dependencies=[Depends(require_dev_api)])
+router = APIRouter(dependencies=[Depends(require_authenticated)])
 
 
 @router.get("/snapshot")

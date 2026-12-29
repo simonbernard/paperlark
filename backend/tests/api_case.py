@@ -8,16 +8,20 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import FastAPI
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from paperlark.api.documents import router as documents_router
+from paperlark.api.access import require_authenticated
 from paperlark.api.folders import router as folders_router
 from paperlark.api.media import router as media_router
+from paperlark.api.search import router as search_router
 from paperlark.api.settings import router as settings_router
 from paperlark.api.suggestions import router as suggestions_router
 from paperlark.api.sync import router as sync_router
 from paperlark.api.uploads import router as uploads_router
 from paperlark.core.config import Settings
+from paperlark.auth import Principal
 from paperlark.db import tenancy
 from paperlark.db.migrations import migrate
 from paperlark.db.pool import create_pool
@@ -117,13 +121,15 @@ class ApiTestCase(unittest.TestCase):
         self.app.state.settings = Settings(
             database_url="unused",
             data_dir=self.data_dir,
-            dev_api_enabled=True,
             pipeline_upload_max_bytes=8,
         )
+        def test_auth(request: Request):
+            request.state.principal = Principal(self.tenant_id, UUID(int=1), UUID(int=2), "test")
+        self.app.dependency_overrides[require_authenticated] = test_auth
         self.runner = Runner(self.pool, self.app.state.settings, self.models)
         for router in (
             uploads_router, settings_router, folders_router, documents_router, media_router,
-            sync_router, suggestions_router,
+            sync_router, suggestions_router, search_router,
         ):
             self.app.include_router(router, prefix="/api")
         self.client = TestClient(self.app)

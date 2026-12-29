@@ -1,28 +1,26 @@
-"""Last step of both pipelines: embed the analysis' text in chunks per page for semantic search."""
+"""Last step of both pipelines: embed the analysis' text in chunks per page for semantic search.
+
+Besides the pages, one chunk holds what the facts step wrote: subject, summary,
+partner, and the other text facts with their labels, and the tags, all in the
+tenant's language. A search in that language finds a document through it even
+if the document's own text is in another one. This chunk belongs to no page.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from uuid import UUID
 
 from psycopg import Connection
 
-from paperlark.core.config import Settings
-from paperlark.core.models import ModelClient
+from paperlark.core.embeddings import vector_literal, vectors
 from paperlark.pipeline import analysis
 from paperlark.pipeline.step import Step, StepContext, Summary
 from paperlark.pipeline.store import Row
 from paperlark.pipeline.types import Page, StepRun
 
-# Must match the vector column in the migration.
-DIMENSION = 1024
 CHUNK_CHARACTERS = 1500
 OVERLAP_CHARACTERS = 200
-BATCH_SIZE = 16
-# Qwen3 embeddings expect an instruction on the query side only.
-QUERY_INSTRUCTION = (
-    "Instruct: Given a search query, retrieve relevant passages from personal "
-    "documents and photo descriptions\nQuery: "
-)
 BOUNDARIES = ("\n\n", "\n", ". ", " ")
 
 
@@ -60,36 +58,60 @@ def page_text(page: Page) -> str:
 @dataclass(frozen=True)
 class Chunk:
     chunk: int
-    page_from: int
-    page_to: int
+    # None for the facts chunk, which belongs to no page.
+    page_from: int | None
+    page_to: int | None
     text: str
     embedding: tuple[float, ...] = ()
 
 
-def chunk_pages(pages: tuple[Page, ...]) -> list[Chunk]:
-    """Chunks never span pages, so every hit points to one page."""
+# What the facts chunk calls the tags, per tenant language.
+TAGS_LABEL = {"de": "Schlagwörter", "en": "Tags"}
+
+
+@dataclass(frozen=True)
+class Analysis:
+    pages: tuple[Page, ...]
+    # "Label: value" lines of the text facts, and the tags line; empty without facts.
+    facts: tuple[str, ...] = field(default_factory=tuple)
+
+
+def load_facts(connection: Connection[Row], run_id: UUID) -> tuple[str, ...]:
+    """The analysis' text facts with their labels in the tenant's language, and its tags.
+
+    The document type is a code, not words, so it is left out.
+    """
+    settings = connection.execute("SELECT language FROM settings").fetchone()
+    language = settings["language"] if settings else "de"
+    rows = connection.execute(
+        """
+        SELECT k.labels ->> %(language)s AS label, a.value
+        FROM analysis_attributes AS a JOIN attribute_keys AS k ON k.key = a.key
+        WHERE a.analysis_id = %(run)s AND k.value_type = 'text' AND a.key <> 'document_type'
+        ORDER BY array_position(ARRAY['subject', 'summary', 'partner'], a.key), a.key
+        """,
+        {"language": language, "run": run_id},
+    ).fetchall()
+    tags = [
+        row["tag"] for row in connection.execute(
+            "SELECT tag FROM analysis_tags WHERE analysis_id = %s ORDER BY lower(tag)", (run_id,),
+        ).fetchall()
+    ]
+    lines = [f"{row['label']}: {row['value']}" for row in rows]
+    if tags:
+        lines.append(f"{TAGS_LABEL.get(language, 'Tags')}: {', '.join(tags)}")
+    return tuple(lines)
+
+
+def chunk_pages(pages: tuple[Page, ...], facts: tuple[str, ...] = ()) -> list[Chunk]:
+    """Chunks never span pages, so every hit points to one page; the facts come last, on none."""
     chunks: list[Chunk] = []
     for page in pages:
         for text in split_text(page_text(page)):
             chunks.append(Chunk(len(chunks), page.page, page.page, text))
+    if facts:
+        chunks.append(Chunk(len(chunks), None, None, "\n".join(facts)))
     return chunks
-
-
-def vectors(models: ModelClient, model: str, texts: list[str]) -> list[list[float]]:
-    result: list[list[float]] = []
-    for offset in range(0, len(texts), BATCH_SIZE):
-        result.extend(models.embed(model, texts[offset:offset + BATCH_SIZE]))
-    if any(len(vector) != DIMENSION for vector in result):
-        raise ValueError(f"Embedding model must return {DIMENSION} dimensions")
-    return result
-
-
-def query_vector(models: ModelClient, settings: Settings, query: str) -> list[float]:
-    return vectors(models, settings.embedding_model, [QUERY_INSTRUCTION + query.strip()])[0]
-
-
-def vector_literal(vector: tuple[float, ...] | list[float]) -> str:
-    return "[" + ",".join(repr(float(value)) for value in vector) + "]"
 
 
 NO_TEXT = "No text to embed."
@@ -100,18 +122,21 @@ class EmbeddingSummary(Summary):
     model: str
 
 
-class CreateEmbeddings(Step[tuple[Page, ...], list[Chunk]]):
+class CreateEmbeddings(Step[Analysis, list[Chunk]]):
     name = "create_embeddings"
     failure = ("embedding_failed", "Could not create embeddings")
     detailed_errors = True
     summary = EmbeddingSummary
 
-    def load(self, context: StepContext) -> tuple[Page, ...]:
+    def load(self, context: StepContext) -> Analysis:
         with context.store.connection() as connection:
-            return analysis.load_pages(connection, context.upload.id)
+            return Analysis(
+                analysis.load_pages(connection, context.upload.id),
+                load_facts(connection, context.upload.id),
+            )
 
-    def run(self, context: StepContext, input: tuple[Page, ...]) -> list[Chunk]:
-        chunks = chunk_pages(input)
+    def run(self, context: StepContext, input: Analysis) -> list[Chunk]:
+        chunks = chunk_pages(input.pages, input.facts)
         embedded = vectors(
             context.models, context.settings.embedding_model, [chunk.text for chunk in chunks],
         )

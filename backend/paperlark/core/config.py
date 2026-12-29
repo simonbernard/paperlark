@@ -14,11 +14,9 @@ class Settings(BaseModel):
     model_url: str = "http://ollama-cpu:11434"
     vision_model: str = Field(default="qwen3.5:9b", min_length=1)
     text_model: str = Field(default="qwen3.5:9b", min_length=1)
-    embedding_model: str = Field(default="qwen3-embedding:0.6b", min_length=1)
-    # Enables the API without authentication; only for local development until auth exists.
-    dev_api_enabled: bool = False
-    # The tenant the development API serves; created when the API starts.
-    dev_tenant: str = Field(default="default", pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    # Reads search queries while the user waits; may be smaller than the text model.
+    search_model: str = Field(default="qwen3.5:9b", min_length=1)
+    embedding_model: str = Field(default="qwen3-embedding:4b", min_length=1)
     pipeline_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
 
     @classmethod
@@ -32,9 +30,8 @@ class Settings(BaseModel):
             "model_url": os.environ.get("MODEL_URL", "http://ollama-cpu:11434"),
             "vision_model": os.environ.get("VISION_MODEL", "qwen3.5:9b"),
             "text_model": os.environ.get("TEXT_MODEL", "qwen3.5:9b"),
-            "embedding_model": os.environ.get("EMBEDDING_MODEL", "qwen3-embedding:0.6b"),
-            "dev_api_enabled": os.environ.get("DEV_API_ENABLED", "false"),
-            "dev_tenant": os.environ.get("DEV_TENANT", "default"),
+            "search_model": os.environ.get("SEARCH_MODEL") or os.environ.get("TEXT_MODEL", "qwen3.5:9b"),
+            "embedding_model": os.environ.get("EMBEDDING_MODEL", "qwen3-embedding:4b"),
             "pipeline_upload_max_bytes": os.environ.get(
                 "PIPELINE_UPLOAD_MAX_BYTES", str(50 * 1024 * 1024)
             ),

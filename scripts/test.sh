@@ -45,7 +45,7 @@ until docker exec "$DATABASE" pg_isready -h 127.0.0.1 -U test -d test >/dev/null
 docker exec "$DATABASE" psql -q -h 127.0.0.1 -U test -d postgres \
     -c "DROP DATABASE IF EXISTS test WITH (FORCE)" -c "CREATE DATABASE test" >/dev/null
 
-models=("${VISION_MODEL:-qwen3.5:9b}" "${TEXT_MODEL:-qwen3.5:9b}" "${EMBEDDING_MODEL:-qwen3-embedding:0.6b}")
+models=("${VISION_MODEL:-qwen3.5:9b}" "${TEXT_MODEL:-qwen3.5:9b}" "${SEARCH_MODEL:-${TEXT_MODEL:-qwen3.5:9b}}" "${EMBEDDING_MODEL:-qwen3-embedding:4b}")
 wants_models=""
 if [ "${PAPERLARK_MODEL_TESTS:-}" = "1" ] || [ "${PAPERLARK_CORPUS_TESTS:-}" = "1" ]; then wants_models=1; fi
 # A native Ollama on this machine uses the Mac's GPU and is preferred over the
@@ -93,5 +93,5 @@ docker run --rm --network "$NETWORK" \
     -e PYTHONPATH=/repo/backend -e PYTHONDONTWRITEBYTECODE=1 \
     -e DATABASE_URL=postgresql://test:test@$DATABASE:5432/test -e PAPERLARK_TEST_DATABASE=1 \
     -e DATA_DIR=/tmp/data -e PAPERLARK_MODEL_TESTS -e PAPERLARK_CORPUS_TESTS \
-    -e MODEL_URL -e VISION_MODEL -e TEXT_MODEL -e EMBEDDING_MODEL \
+    -e MODEL_URL -e VISION_MODEL -e TEXT_MODEL -e SEARCH_MODEL -e EMBEDDING_MODEL -e PAPERLARK_EMBEDDING_CANDIDATES \
     "$TAG" python -m pytest -p no:cacheprovider "$@"

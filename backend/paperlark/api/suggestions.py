@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from paperlark.api.access import (
-    RequestHeader, connection, library_errors, require_dev_api, transaction,
+    RequestHeader, connection, library_errors, require_authenticated, transaction,
 )
 from paperlark.library import suggestions
 
-router = APIRouter(prefix="/suggestions", dependencies=[Depends(require_dev_api)])
+router = APIRouter(prefix="/suggestions", dependencies=[Depends(require_authenticated)])
 
 
 class NewFolderChoice(BaseModel):

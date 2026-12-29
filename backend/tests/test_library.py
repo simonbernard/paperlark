@@ -64,7 +64,7 @@ class LibraryTests(ApiTestCase):
         return self.runner.run(UUID(upload_id), "match_folders")
 
     def open(self):
-        return self.client.get("/api/documents?open=true").json()
+        return self.client.get("/api/documents?open=true").json()["items"]
 
     def root(self):
         return [item["name"] for item in self.open() if item["library"] == "documents"]
@@ -93,6 +93,34 @@ class LibraryTests(ApiTestCase):
         # A name taken in the root is free in a folder.
         _, foldered = self.filed(b"Notiz 3", folder="Auto", filename="Notiz.txt")
         self.assertEqual(foldered["filename"], "Notiz.txt")
+
+    def test_document_detail_lists_its_facts_and_tags(self):
+        _, document = self.filed(b"Rechnung", filename="Rechnung.txt")
+        facts = [(fact["key"], fact["value"]) for fact in document["facts"]]
+        self.assertEqual(facts[:3], [
+            ("document_type", "invoice"), ("document_date", "2024-12-03"), ("partner", "Telekom"),
+        ])
+        self.assertIn(("meter_number", "A-17"), facts)
+        gross = next(fact for fact in document["facts"] if fact["key"] == "gross_amount")
+        self.assertEqual((gross["value_type"], gross["labels"]["en"]), ("number", "Gross amount"))
+        self.assertEqual(document["tags"], ["Telefon"])
+
+    def test_document_detail_suggests_folders_and_reads_its_pages(self):
+        auto = self.folder("Auto")
+        upload_id = self.upload_to(b"Rechnung Werkstatt", filename="Rechnung.txt")
+        self.process(upload_id, possible=("Auto",))
+        document = self.document_of(upload_id)
+        self.assertEqual(
+            [(item["folder_id"], item["path"], item["new"]) for item in document["suggestions"]],
+            [(auto, "Auto", False)],
+        )
+        pages = self.client.get(f"/api/documents/{document['id']}/text").json()
+        self.assertEqual([(page["page"], page["text"], page["source"]) for page in pages], [(1, "Rechnung Werkstatt", "plain")])
+        # Every answer about the document carries the suggestions still open.
+        rejected = self.client.delete(
+            f"/api/documents/{document['id']}/folders/{auto}", params={"keep": "true"}, headers=TESTER,
+        ).json()
+        self.assertEqual(rejected["suggestions"], [])
 
     def test_uploads_never_create_folders(self):
         response = self.client.post(
@@ -283,7 +311,7 @@ class LibraryTests(ApiTestCase):
             "extract_content", "extract_facts", "register_document",
         ):
             self.runner.run(UUID(upload_id), step)
-        inbox = self.client.get("/api/documents?inbox=true").json()
+        inbox = self.client.get("/api/documents?inbox=true").json()["items"]
         self.assertEqual([item["name"] for item in inbox], ["2024-12-03 Telekom Rechnung 4711.txt"])
         self.assertEqual(self.root(), [])
         self.rematch(upload_id, "Telekom")
@@ -525,7 +553,7 @@ class LibraryTests(ApiTestCase):
         self.client.delete(f"/api/documents/{document['id']}/folders/{home}", headers=TESTER)
         last = self.client.delete(f"/api/documents/{document['id']}/folders/{auto}", headers=TESTER).json()
         self.assertIsNotNone(last["deleted_at"])
-        trash = self.client.get("/api/documents?trash=true").json()
+        trash = self.client.get("/api/documents?trash=true").json()["items"]
         self.assertEqual([item["id"] for item in trash], [document["id"]])
         # A new file may take the name while the old one is in the trash.
         self.filed(b"Neu", folder="Auto", filename="Neu.txt")
@@ -544,7 +572,7 @@ class LibraryTests(ApiTestCase):
             self.assertEqual(refused.status_code, 409)
             deleted = self.client.delete(f"/api/folders/{auto}?confirm=true", headers=TESTER).json()
         self.assertEqual(deleted["trashed_documents"], 2)
-        self.assertEqual(len(self.client.get("/api/documents?trash=true").json()), 2)
+        self.assertEqual(len(self.client.get("/api/documents?trash=true").json()["items"]), 2)
         self.assertIsNotNone(self.document_of(upload_id)["deleted_at"])
 
     def test_folders_reject_duplicates_and_cycles_and_redefine_on_change(self):
@@ -586,6 +614,48 @@ class LibraryTests(ApiTestCase):
         self.assertEqual(self.client.get("/api/media/months").json(), [
             {"month": "2024-06", "count": 2}, {"month": "2023-01", "count": 1},
         ])
+
+    def test_media_library_lists_a_folder_with_its_subfolders_and_its_own_trash(self):
+        holiday = self.folder("Urlaub", library="photos")
+        self.folder("Strand", holiday)
+        ids = {}
+        for name, captured, folder in [
+            ("a.jpg", "2024:06:01 12:00:00", None), ("b.jpg", "2024:03:01 12:00:00", "Urlaub/Strand"),
+            ("c.jpg", "2024:05:01 12:00:00", "Urlaub"), ("d.jpg", "2023:01:01 12:00:00", None),
+        ]:
+            upload_id = self.upload_to(
+                image(captured=captured, format="JPEG"), library="photos", folder=folder, filename=name,
+            )
+            self.process(upload_id)
+            ids[name] = self.document_of(upload_id)["id"]
+        paths = {item["path"]: item["id"] for item in self.client.get("/api/folders?library=photos").json()}
+        listed = self.client.get(f"/api/media?folder_id={holiday}").json()
+        self.assertEqual([item["name"] for item in listed["items"]], ["c.jpg", "b.jpg"])
+        year = self.client.get(f"/api/media?folder_id={paths['2024']}").json()
+        self.assertEqual([item["name"] for item in year["items"]], ["a.jpg"])
+        _, document = self.filed(b"Brief", filename="Brief.txt")
+        self.client.delete(f"/api/documents/{ids['d.jpg']}", headers=TESTER)
+        self.client.delete(f"/api/documents/{document['id']}", headers=TESTER)
+        trash = self.client.get("/api/documents?trash=true&library=photos").json()["items"]
+        self.assertEqual([item["id"] for item in trash], [ids["d.jpg"]])
+        self.assertEqual(len(self.client.get("/api/documents?trash=true").json()["items"]), 2)
+
+    def test_listings_page_with_a_cursor(self):
+        auto = self.folder("Auto")
+        for name in ["c.txt", "A.txt", "b.txt"]:
+            self.filed(name.encode(), folder="Auto", filename=name)
+        first = self.client.get(f"/api/folders/{auto}/documents?limit=2").json()
+        rest = self.client.get(f"/api/folders/{auto}/documents?limit=2&after={first['next']}").json()
+        self.assertEqual(
+            ([item["name"] for item in first["items"]], [item["name"] for item in rest["items"]], rest["next"]),
+            (["A.txt", "b.txt"], ["c.txt"], None),
+        )
+        self.assertNotIn("position", first["items"][0])
+        exact = self.client.get(f"/api/folders/{auto}/documents?limit=3").json()
+        self.assertIsNone(exact["next"])
+        for cursor in ["nonsense", first["next"] + "x", "WyJ4Il0"]:
+            response = self.client.get(f"/api/documents?trash=true&after={cursor}")
+            self.assertEqual(response.status_code, 422, cursor)
 
     def test_moving_a_photo_to_another_month_corrects_its_date(self):
         photos = []

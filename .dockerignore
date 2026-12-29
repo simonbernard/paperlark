@@ -8,3 +8,5 @@ data
 **/.venv
 **/venv
 .DS_Store
+# Only the proxy builds from the repository root; it needs frontend/ and deploy/ alone.
+backend

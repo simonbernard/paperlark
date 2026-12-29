@@ -11,7 +11,7 @@ from psycopg_pool import PoolTimeout
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from paperlark.api.access import RequestHeader, require_dev_api, tenant_pool
+from paperlark.api.access import RequestHeader, require_authenticated, tenant_pool
 from paperlark.api.files import preview_response
 from paperlark.jobs.fence import StaleRun
 from paperlark.jobs.kinds import PROCESS_UPLOAD, UPLOAD_PRIORITY
@@ -25,7 +25,7 @@ from paperlark.pipeline.types import (
     PrerequisiteMissing, StepError, StepNotFound, Upload, UploadNotFound, UploadTarget,
 )
 
-router = APIRouter(prefix="/uploads", dependencies=[Depends(require_dev_api)])
+router = APIRouter(prefix="/uploads", dependencies=[Depends(require_authenticated)])
 logger = logging.getLogger(__name__)
 DATABASE_ERRORS = (Error, PoolTimeout)
 
@@ -52,6 +52,16 @@ def content_length(request: Request, limit: int) -> int | None:
     if size > limit:
         raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
     return size
+
+
+@router.get("")
+def unfinished_uploads(request: Request) -> list[dict[str, Any]]:
+    """Uploads still being processed, and failed ones that were not dismissed."""
+    pipeline = runner(request)
+    try:
+        return [pipeline.describe(upload_id) for upload_id in pipeline.store.unfinished()]
+    except DATABASE_ERRORS:
+        raise database_unavailable("Could not list uploads") from None
 
 
 @router.post("", status_code=201)
@@ -137,6 +147,19 @@ def upload_status(request: Request, upload_id: UUID) -> dict[str, Any]:
     except ValueError:
         logger.exception("Could not read the stored results of upload %s", upload_id)
         raise HTTPException(status_code=409, detail="Stored upload results are invalid") from None
+
+
+@router.post("/{upload_id}/dismiss", status_code=204)
+def dismiss(request: Request, upload_id: UUID, _request_header: RequestHeader) -> None:
+    """Hide a failed upload from the list of unfinished ones."""
+    try:
+        dismissed = runner(request).store.dismiss(upload_id)
+    except UploadNotFound:
+        raise HTTPException(status_code=404, detail="Upload not found") from None
+    except DATABASE_ERRORS:
+        raise database_unavailable("Could not dismiss upload %s", upload_id) from None
+    if not dismissed:
+        raise HTTPException(status_code=409, detail="Only failed uploads can be dismissed")
 
 
 @router.get("/{upload_id}/preview")

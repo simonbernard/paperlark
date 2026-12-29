@@ -205,8 +205,9 @@ Image: pass to the vision model, every page of a TIFF (scans, faxes);
 Text, HTML: take directly (for HTML only the visible text)
 
 The vision model is instructed to read a document page and returns:
-    the visible text, verbatim
-    a short description of what is visible besides text (logo, stamp …)
+    the visible text, verbatim, in its original language
+    a short description of what is visible besides text (logo, stamp …),
+        in the tenant's language
 An answer ends after a fixed length (pages 4,096 tokens, photos 2,048), so a
 model that keeps repeating itself, as on pages of repetitive text, stops
 instead of hanging until the timeout. A page cut off this way keeps the text
@@ -360,7 +361,7 @@ See Photos, step 7 – the step is the same in both pipelines.
 ```text
 Pass the first image, correctly rotated, to the vision model.
 The vision model is instructed to describe a photo and returns:
-    a description in a few sentences: subject, scene or occasion, place,
+    a description in a few sentences, in the tenant's language: subject, scene or occasion, place,
         notable things, people by what they do; a name only for a widely
         known public figure it recognizes with confidence, never a guess
         who a private person is
@@ -456,8 +457,10 @@ Folders that become empty remain.
 Split the text of each page, including the image description, into chunks
 of at most 1500 characters, with some overlap, preferably at paragraph or
 sentence ends; a chunk never extends beyond a page
+add one chunk on no page with the facts: each text attribute (subject,
+    summary, partner …) with its label in the tenant's language, and the tags
 compute and store a meaning vector per chunk
-IF there is no text: skip
+IF there is neither text nor facts: skip
 ```
 
 ---

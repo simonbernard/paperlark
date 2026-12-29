@@ -81,6 +81,43 @@ class PipelineStore:
             raise UploadNotFound("Upload not found")
         return row
 
+    def unfinished(self) -> list[UUID]:
+        """Received files still in processing, and failed ones the user has not dismissed.
+
+        A forgotten failure disappears after 30 days.
+        """
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT id FROM uploads
+                WHERE origin = 'upload' AND (
+                    state IN ('received', 'processing')
+                    OR (
+                        state = 'failed' AND dismissed_at IS NULL
+                        AND updated_at > now() - interval '30 days'
+                    )
+                )
+                ORDER BY created_at, id
+                """
+            ).fetchall()
+        return [row["id"] for row in rows]
+
+    def dismiss(self, upload_id: UUID) -> bool:
+        """Hide a failed upload from `unfinished`; False if it has not failed."""
+        with self.transaction() as connection:
+            row = connection.execute(
+                """
+                UPDATE uploads SET dismissed_at = coalesce(dismissed_at, now())
+                WHERE id = %s AND state = 'failed'
+                RETURNING id
+                """,
+                (upload_id,),
+            ).fetchone()
+        if row is not None:
+            return True
+        self.get(upload_id)
+        return False
+
     def upload(self, row: Row, source: Path) -> Upload:
         """The receipt of an upload row from `get`."""
         return Upload(

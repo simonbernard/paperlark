@@ -1,5 +1,6 @@
 import unittest
 
+from paperlark.core.embeddings import DIMENSION, shortened
 from paperlark.pipeline.steps.embeddings import Chunk, chunk_pages, split_text
 from paperlark.pipeline.types import Page
 
@@ -37,6 +38,20 @@ class ChunkPagesTests(unittest.TestCase):
             Chunk(0, 1, 1, "Seite eins"),
             Chunk(1, 3, 3, "Green meadow"),
         ])
+        # The facts follow the pages as one chunk on no page.
+        self.assertEqual(chunk_pages(pages, ("Betreff: Wiese", "Schlagwörter: Natur"))[-1],
+                         Chunk(2, None, None, "Betreff: Wiese\nSchlagwörter: Natur"))
+
+
+class ShortenedTests(unittest.TestCase):
+    def test_longer_vectors_are_cut_and_normalized(self):
+        vector = [3.0, 4.0] + [0.0] * (DIMENSION - 2) + [9.0] * 1536
+        cut = shortened(vector)
+        self.assertEqual(len(cut), DIMENSION)
+        self.assertEqual(cut[:2], [0.6, 0.8])
+        self.assertEqual(shortened(cut), cut)
+        with self.assertRaisesRegex(ValueError, "at least 1024"):
+            shortened([1.0] * 768)
 
 
 if __name__ == "__main__":

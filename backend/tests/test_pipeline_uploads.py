@@ -20,6 +20,8 @@ from paperlark.jobs.queue import JobQueue
 from paperlark.jobs.upkeep import sweep_incoming
 from paperlark.pipeline import formats
 from paperlark.pipeline.facts.answer import DocumentFactsAnswer as FactsAnswer, PhotoFactsAnswer
+from paperlark import embeddings
+from paperlark.pipeline.runner import Runner
 from paperlark.pipeline.facts.prompt import DOCUMENT_PROMPT_VERSION, PHOTO_PROMPT_VERSION
 from paperlark.pipeline.formats.base import Extracted
 from paperlark.pipeline.incoming import Incoming
@@ -58,6 +60,7 @@ class PipelineUploadTests(ApiTestCase):
         fresh_app.state.pool = self.raw_pool
         fresh_app.state.tenant_id = self.tenant_id
         fresh_app.state.models = self.models
+        fresh_app.dependency_overrides.update(self.app.dependency_overrides)
         fresh_app.include_router(router, prefix="/api")
         with TestClient(fresh_app) as fresh_client:
             restored = fresh_client.get(f"/api/uploads/{upload_id}")
@@ -93,7 +96,8 @@ class PipelineUploadTests(ApiTestCase):
                 elif item["step"] == "match_folders":
                     self.assertEqual(rerun.json()["folders"], [])
                 elif item["step"] == "create_embeddings":
-                    self.assertEqual(rerun.json()["chunk_count"], 1)
+                    # The page, and the facts.
+                    self.assertEqual(rerun.json()["chunk_count"], 2)
                 else:
                     self.assertEqual(rerun.json(), item)
                 if item["step"] not in {
@@ -135,6 +139,42 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(stored_results["hash_and_store_original"], {"reused": False})
         self.assertNotIn("technical_data", stored_results["extract_technical_data"])
         self.assertEqual(list(self.tenant_dir.rglob("*.json")), [])
+
+    def test_unfinished_uploads_are_listed_until_filed(self):
+        waiting = self.upload_to(b"Rechnung", inbox=True, filename="a.txt")
+        listed = self.client.get("/api/uploads").json()
+        self.assertEqual(
+            [(item["upload_id"], item["state"], item["inbox"], item["folder_path"]) for item in listed],
+            [(waiting, "received", True, None)],
+        )
+        self.process(waiting)
+        self.assertEqual(self.client.get("/api/uploads").json(), [])
+        self.assertEqual(
+            self.client.post(f"/api/uploads/{waiting}/dismiss", headers=HEADERS).status_code, 409,
+        )
+        self.assertEqual(
+            self.client.post(f"/api/uploads/{uuid4()}/dismiss", headers=HEADERS).status_code, 404,
+        )
+
+    def test_failed_uploads_are_listed_until_dismissed_or_forgotten(self):
+        def listed():
+            return [item["upload_id"] for item in self.client.get("/api/uploads").json()]
+
+        dismissed, forgotten = (self.upload_to(b"Notiz", filename=name) for name in ("a.txt", "b.txt"))
+        with self.pool.connection() as connection:
+            connection.execute(
+                "UPDATE uploads SET state = 'failed', updated_at = now() - interval '2 days'"
+            )
+        self.assertEqual(listed(), [dismissed, forgotten])
+        for _ in range(2):
+            response = self.client.post(f"/api/uploads/{dismissed}/dismiss", headers=HEADERS)
+            self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual(listed(), [forgotten])
+        with self.pool.connection() as connection:
+            connection.execute(
+                "UPDATE uploads SET updated_at = now() - interval '31 days' WHERE id = %s", (forgotten,),
+            )
+        self.assertEqual(listed(), [])
 
     def test_hash_storage_deduplicates_distinct_uploads_and_reruns(self):
         results = []
@@ -272,6 +312,18 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(
             self.client.put("/api/settings", json={"language": "de"}).status_code, 422,
         )
+        self.assertFalse(saved["language_locked"])
+
+    def test_the_language_is_fixed_once_the_library_holds_a_document(self):
+        self.client.put("/api/settings", json={"language": "en"}, headers=TESTER)
+        self.filed_document(b"Rechnung")
+        self.assertTrue(self.client.get("/api/settings").json()["language_locked"])
+        response = self.client.put("/api/settings", json={"language": "de"}, headers=TESTER)
+        self.assertEqual(response.status_code, 409)
+        # The owner's description can still change.
+        kept = self.client.put("/api/settings", json={"language": "en", "profile": "Acme"}, headers=TESTER)
+        self.assertEqual(kept.status_code, 200)
+        self.assertEqual(kept.json()["settings"]["profile"], "Acme")
 
     def prepare_document(self, content):
         upload_id = self.upload(content).json()["upload_id"]
@@ -364,11 +416,11 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(len(self.models.calls_for(None)), 1)
         self.assertEqual(result, {
             "step": "create_embeddings", "status": "succeeded",
-            "model": self.app.state.settings.embedding_model, "chunk_count": 1,
+            "model": self.app.state.settings.embedding_model, "chunk_count": 2,
         })
         with self.pool.connection() as connection:
             chunks = connection.execute(
-                "SELECT chunk, page_from, text, vector_dims(embedding) AS dims FROM analysis_chunks"
+                "SELECT chunk, page_from, text, vector_dims(embedding) AS dims FROM analysis_chunks ORDER BY chunk"
             ).fetchall()
             run = connection.execute(
                 "SELECT result FROM step_runs WHERE upload_id = %s AND step = 'create_embeddings'",
@@ -376,7 +428,12 @@ class PipelineUploadTests(ApiTestCase):
             ).fetchone()
         self.assertEqual(
             [(row["chunk"], row["page_from"], row["text"], row["dims"]) for row in chunks],
-            [(0, 1, "Rechnung", 1024)],
+            [
+                (0, 1, "Rechnung", 1024),
+                # The facts, labeled in the tenant's language; the document type is a code and left out.
+                (1, None, "Partner: Telekom\nWährung: EUR\nDokumentnummer: 4711\n"
+                           "Zählernummer: A-17\nSchlagwörter: Telefon", 1024),
+            ],
         )
         assert run is not None
         self.assertNotIn("chunks", run["result"])
@@ -392,13 +449,24 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(stored["error_code"], "embedding_failed")
         self.assertIn("1024 dimensions", stored["message"])
 
-    def test_content_without_text_skips_embeddings(self):
+    def test_refresh_embeds_documents_of_another_model_again(self):
+        upload_id = self.filed_document(b"Rechnung")
+        self.run_steps(upload_id, "create_embeddings")
+        settings = self.app.state.settings.model_copy(update={"embedding_model": "other-embedding"})
+        self.assertEqual(embeddings.outdated(self.pool, settings.embedding_model), [UUID(upload_id)])
+        result = embeddings.refresh(self.pool, settings, Runner(self.pool, settings, self.models))
+        self.assertEqual(result, (1, 0))
+        self.assertEqual(embeddings.outdated(self.pool, settings.embedding_model), [])
+        with self.pool.connection() as connection:
+            models = {row["model"] for row in connection.execute("SELECT model FROM analysis_chunks").fetchall()}
+        self.assertEqual(models, {"other-embedding"})
+
+    def test_content_without_text_embeds_only_its_facts(self):
         upload_id = self.filed_document(b"<body>")
         self.models.reset()
         result = self.run_steps(upload_id, "create_embeddings")
-        self.assertEqual(self.models.calls_for(None), [])
-        self.assertEqual((result["status"], result["chunk_count"]), ("skipped", 0))
-        self.assertEqual(result["message"], "No text to embed.")
+        self.assertEqual((result["status"], result["chunk_count"]), ("succeeded", 1))
+        self.assertTrue(self.models.calls_for(None)[0].texts[0].startswith("Partner: Telekom"))
 
     def test_update_replaces_content_only_at_the_expected_revision(self):
         first = self.prepare_document(b"Rechnung")
@@ -600,8 +668,8 @@ class PipelineUploadTests(ApiTestCase):
         self.assertEqual(cached.status_code, 304)
         self.assertEqual(list(self.tenant_dir.rglob("*.json")), [])
         self.assertEqual(self.client.get(f"/api/uploads/{uuid4()}/preview").status_code, 404)
-        self.app.state.settings.dev_api_enabled = False
-        self.assertEqual(self.client.get(f"{prefix}/preview").status_code, 404)
+        self.app.dependency_overrides.clear()
+        self.assertEqual(self.client.get(f"{prefix}/preview").status_code, 401)
 
     def test_technical_failure_is_persisted_and_retry_clears_the_error(self):
         upload_id = self.upload().json()["upload_id"]
@@ -725,22 +793,22 @@ class PipelineUploadTests(ApiTestCase):
             b"7z\xbc\xaf\x27\x1c",
         )
 
-    def test_disabled_dev_api_and_missing_request_header_cannot_upload(self):
+    def test_missing_auth_and_request_header_cannot_upload(self):
         self.assertEqual(
             self.client.post("/api/uploads?filename=test.txt", content=b"a").status_code,
             422,
         )
         self.assertFalse((self.tenant_dir / "uploads").exists())
-        self.app.state.settings.dev_api_enabled = False
-        self.assertEqual(self.upload().status_code, 404)
+        self.app.dependency_overrides.clear()
+        self.assertEqual(self.upload().status_code, 401)
         self.assertEqual(
-            self.client.get(f"/api/uploads/{uuid4()}").status_code, 404
+            self.client.get(f"/api/uploads/{uuid4()}").status_code, 401
         )
         self.assertEqual(
             self.client.post(
                 f"/api/uploads/{uuid4()}/steps/identify_and_validate", headers=HEADERS
             ).status_code,
-            404,
+            401,
         )
         self.assertFalse((self.tenant_dir / "uploads").exists())
 

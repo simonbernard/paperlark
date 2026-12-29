@@ -7,9 +7,10 @@
   Never log credentials, document contents, or model prompts.
 - Database changes go through Alembic. The API runs migrations on startup
   before accepting requests; the worker waits for the current schema. Until
-  the first release there is only `migrations/versions/0001_initial.py`:
-  schema changes go directly there, local data is reset with
-  `scripts/reset_dev.py`, and code for old data or older workers is dropped.
+  the first release, schema changes usually go directly into
+  `migrations/versions/0001_initial.py`, local data is reset with
+  `scripts/reset_dev.py`, and code for old data or older workers is dropped;
+  a small change that should keep local data gets its own migration instead.
   From the first release on, migrations are versioned and backward compatible.
 - Tenants are separate libraries in one installation (`db/tenancy.py`).
   Every tenant-owned table has `tenant_id` (default `paperlark_tenant()`, the
@@ -88,13 +89,15 @@
   (`jobs/library_match.request`, one coalesced job per tenant); the matcher's
   own changes do not. Upload jobs have higher priority; long jobs yield after
   each unit when a higher-priority job waits.
+- Search (`paperlark/search/`) turns every query into a `SearchPlan`; only
+  that validated plan becomes SQL, with values as parameters. The model never
+  writes SQL, and its conditions are checked against the tenant's vocabulary.
 - Long-running processing and external model calls do not belong in an open
   database transaction. Errors and retries must be visible and bounded.
 - `/api/health` stays a simple liveness check; `/api/ready` checks the
-  database connection. Do not add unauthenticated productive actions: until
-  authentication exists, all other routers depend on `require_dev_api`
-  (`DEV_API_ENABLED`) and serve the tenant `DEV_TENANT`, and changing requests
-  require the header `X-Paperlark-Request`.
+  database connection. Other productive routers depend on
+  `require_authenticated` and use the authenticated session's tenant;
+  login and changing requests require the header `X-Paperlark-Request`.
 - Cover new features with targeted tests. Run database tests only against an
   isolated test database, never against existing user data: `scripts/test.sh`
   starts its own. Tests replace the model with the `FakeModelClient` from

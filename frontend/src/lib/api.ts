@@ -1,8 +1,7 @@
 // Requests against the Paperlark API and the shapes it returns.
 
 export const REQUEST = { "X-Paperlark-Request": "1" };
-export const LIBRARIES = { documents: "Documents", photos: "Media library" } as const;
-export type Library = keyof typeof LIBRARIES;
+export type Library = "documents" | "photos";
 
 export type Folder = {
   id: string;
@@ -76,6 +75,78 @@ export type DocumentDetail = {
     partner_name: string | null;
   };
   memberships: Membership[];
+  /** What Paperlark read from the document, the most telling first. */
+  facts: Fact[];
+  tags: string[];
+  created_at: string;
+  /** Folders Paperlark suggests while nobody has decided where the document belongs. */
+  suggestions: Suggestion[];
+};
+
+export type PageText = {
+  page: number;
+  text: string;
+  /** For images: what the vision model saw. */
+  description: string | null;
+  source: "text_layer" | "vision" | "plain" | "html";
+};
+
+export type Fact = {
+  key: string;
+  value: string;
+  value_type: "text" | "date" | "number";
+  labels: { de: string; en: string };
+};
+
+/** One condition of a search plan; every one must hold. */
+export type SearchFilter =
+  | { kind: "text"; key: string; value: string }
+  | { kind: "date_attribute"; key: string; min: string | null; max: string | null }
+  | { kind: "number"; key: string; min: string | null; max: string | null }
+  | { kind: "document_type"; values: string[] }
+  | { kind: "tag"; value: string }
+  | { kind: "folder"; folder_id: string; path: string }
+  | { kind: "library"; value: Library }
+  | { kind: "date"; min: string | null; max: string | null };
+
+/** What the server read the query as; sent back edited with mode "plan". */
+export type SearchPlan = {
+  filters: SearchFilter[];
+  /** Offered to narrow the results, not applied. */
+  suggested: SearchFilter[];
+  text: string;
+  exact: string[];
+  semantic: string;
+  sort: "relevance" | "newest" | "oldest";
+};
+
+export type SearchPassage = {
+  text: string;
+  /** [start, end) character ranges of `text` that matched. */
+  highlights: [number, number][];
+};
+
+export type SearchResult = {
+  id: string;
+  filename: string;
+  folders: { id: string; path: string }[];
+  /** The best matching page, else the text closest in meaning; none for a document found by name. */
+  passage: SearchPassage | null;
+};
+
+export type SearchResponse = {
+  plan: SearchPlan;
+  interpreted_by: "rules" | "model" | "client";
+  /** Mode "rules" only: the model would read the query; ask again with mode "auto". */
+  refine: boolean;
+  /** Conditions the model proposed that named nothing known, or nothing the query mentions. */
+  dropped: string[];
+  notices: ("planner_failed" | "embedding_failed")[];
+  /** Suggested filters that would narrow these results, with how many results each keeps. */
+  suggestions: { filter: SearchFilter; count: number }[];
+  results: SearchResult[];
+  total: number;
+  next_offset: number | null;
 };
 
 export async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -86,6 +157,7 @@ export async function request<T>(url: string, options: RequestInit = {}): Promis
     const text = typeof detail === "string" ? detail : JSON.stringify(detail);
     throw new Error(`HTTP ${response.status}: ${text}`);
   }
+  if (response.status === 204) return undefined as T;
   return response.json();
 }
 

@@ -10,16 +10,6 @@
 		reverse_proxy app:8000
 	}
 
-	handle /dav/* {
-		reverse_proxy app:8000 {
-			flush_interval -1
-			transport http {
-				read_timeout 1h
-				write_timeout 1h
-			}
-		}
-	}
-
 	handle {
 		root * /srv
 		try_files {path} /index.html
