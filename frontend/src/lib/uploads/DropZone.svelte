@@ -1,6 +1,7 @@
 <script lang="ts">
   import CloudUpload from "@lucide/svelte/icons/cloud-upload";
   import type { Snippet } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { uploads, type UploadTarget } from "./uploads.svelte";
 
   let { target, children }: { target: UploadTarget; children: Snippet } = $props();
@@ -43,8 +44,8 @@
     <div class="overlay" aria-hidden="true">
       <div class="message">
         <CloudUpload size={40} />
-        <p class="title">Drop to upload</p>
-        <p class="where">to {target.label}</p>
+        <p class="title">{m.uploads_drop_title()}</p>
+        <p class="where">{m.uploads_drop_target({ target: target.label })}</p>
       </div>
     </div>
   {/if}
@@ -55,10 +56,10 @@
   .overlay {
     position: fixed;
     inset: 0;
-    z-index: 50;
+    z-index: var(--z-drop);
     display: grid;
     place-items: center;
-    background: #1c191733;
+    background: var(--color-scrim-light);
     pointer-events: none;
   }
   .message {
@@ -71,6 +72,6 @@
     box-shadow: var(--shadow-lg);
     color: var(--color-accent);
   }
-  .title { margin: .5rem 0 0; color: var(--color-ink); font-family: var(--font-heading); font-size: var(--type-heading); }
+  .title { margin: .5rem 0 0; color: var(--color-ink); font-family: var(--font-heading); font-size: var(--type-heading); letter-spacing: var(--tracking-heading); }
   .where { margin: 0; color: var(--color-muted); }
 </style>

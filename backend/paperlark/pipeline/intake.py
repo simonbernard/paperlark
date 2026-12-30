@@ -22,6 +22,7 @@ from psycopg import Connection, Error
 from psycopg_pool import PoolTimeout
 from starlette.concurrency import run_in_threadpool
 
+from paperlark.core.errors import InvalidInput, UserError
 from paperlark.core.storage import sync_directory
 from paperlark.library import documents, folders
 from paperlark.pipeline.incoming import Incoming
@@ -31,12 +32,12 @@ from paperlark.pipeline.types import Upload, UploadTarget
 logger = logging.getLogger(__name__)
 
 
-class UploadTooLarge(ValueError):
-    pass
+class UploadTooLarge(UserError, ValueError):
+    code = "upload_too_large"
 
 
-class IncompleteUpload(ValueError):
-    pass
+class IncompleteUpload(UserError, ValueError):
+    code = "incomplete_upload"
 
 
 @dataclass(frozen=True)
@@ -50,9 +51,9 @@ class UploadRequest:
 
     def validate(self) -> None:
         if not 1 <= len(self.filename) <= 255 or not self.filename.strip():
-            raise ValueError("Filename must be 1 to 255 characters and not blank")
+            raise InvalidInput("Filename must be 1 to 255 characters and not blank", "invalid_file_name")
         if self.mime_type is not None and len(self.mime_type) > 255:
-            raise ValueError("Content-Type is too long")
+            raise InvalidInput("Content-Type is too long", "invalid_content_type")
         self.target.validate()
 
 
@@ -105,7 +106,7 @@ async def store_upload(
             async for chunk in chunks:
                 size += len(chunk)
                 if size > max_bytes:
-                    raise UploadTooLarge("Upload exceeds the configured size limit")
+                    raise UploadTooLarge("Upload exceeds the configured size limit", max_bytes=max_bytes)
                 await run_in_threadpool(stream.write, chunk)
             if expected_size is not None and size != expected_size:
                 raise IncompleteUpload("Upload size does not match Content-Length")

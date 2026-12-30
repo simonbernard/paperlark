@@ -3,13 +3,14 @@
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from psycopg import Error
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field
 
 from paperlark.accounts import rename_tenant, tenant_name
 from paperlark.api.access import RequestHeader, require_authenticated, tenant_pool
+from paperlark.api.errors import ApiError, from_exception
 from paperlark.core.languages import LANGUAGES
 from paperlark.pipeline.profile import (
     DEFAULT_LANGUAGE, LanguageLocked, language_locked, load_profile, save_profile,
@@ -35,7 +36,7 @@ def get_settings(request: Request) -> dict[str, Any]:
         name = tenant_name(tenant_pool(request))
     except (Error, PoolTimeout):
         logger.exception("Could not load settings")
-        raise HTTPException(status_code=503, detail="Settings database is unavailable") from None
+        raise ApiError(503, "database_unavailable", "Settings database is unavailable") from None
     return {
         "name": name,
         "settings": saved or {"language": DEFAULT_LANGUAGE, "profile": "", "updated_at": None},
@@ -55,8 +56,8 @@ def update_settings(
         if body.name is not None:
             rename_tenant(tenant_pool(request), body.name)
     except LanguageLocked as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise from_exception(409, exc, "language_locked") from None
     except (Error, PoolTimeout):
         logger.exception("Could not save settings")
-        raise HTTPException(status_code=503, detail="Settings database is unavailable") from None
+        raise ApiError(503, "database_unavailable", "Settings database is unavailable") from None
     return get_settings(request)

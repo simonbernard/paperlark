@@ -4,6 +4,10 @@
 data
 **/node_modules
 **/dist
+# Generated from frontend/messages/ during the build.
+frontend/src/paraglide
+frontend/project.inlang/cache
+frontend/project.inlang/.lix
 **/__pycache__
 **/.venv
 **/venv

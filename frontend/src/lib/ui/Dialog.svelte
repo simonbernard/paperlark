@@ -2,6 +2,8 @@
   import { Dialog } from "bits-ui";
   import X from "@lucide/svelte/icons/x";
   import type { Snippet } from "svelte";
+  import { m } from "../../paraglide/messages";
+  import IconButton from "./IconButton.svelte";
 
   type Props = {
     open?: boolean;
@@ -26,8 +28,10 @@
             <Dialog.Title>
               {#snippet child({ props })}<h2 {...props} class="title">{title}</h2>{/snippet}
             </Dialog.Title>
-            <Dialog.Close aria-label="Close" title="Close">
-              {#snippet child({ props })}<button {...props} class="close"><X size={18} aria-hidden="true" /></button>{/snippet}
+            <Dialog.Close>
+              {#snippet child({ props })}
+                <IconButton {...props} label={m.common_close()} size="md" variant="ghost"><X size={18} aria-hidden="true" /></IconButton>
+              {/snippet}
             </Dialog.Close>
           </header>
           {#if description}
@@ -35,7 +39,7 @@
               {#snippet child({ props })}<p {...props} class="description">{description}</p>{/snippet}
             </Dialog.Description>
           {/if}
-          {@render children()}
+          <div class="body">{@render children()}</div>
         </div>
       {/snippet}
     </Dialog.Content>
@@ -43,12 +47,12 @@
 </Dialog.Root>
 
 <style>
-  .overlay { position: fixed; inset: 0; z-index: 60; background: #1c191740; }
+  .overlay { position: fixed; inset: 0; z-index: var(--z-dialog); background: var(--color-scrim); }
   .dialog {
     position: fixed;
     top: 50%;
     left: 50%;
-    z-index: 61;
+    z-index: var(--z-dialog);
     width: min(32rem, calc(100vw - 2rem));
     max-height: calc(100vh - 2rem);
     overflow-y: auto;
@@ -65,28 +69,11 @@
     margin: 0;
     font-family: var(--font-heading);
     font-size: var(--type-heading);
-    font-weight: 400;
+    font-weight: var(--weight-regular);
     line-height: 1.2;
-    letter-spacing: -.035em;
+    letter-spacing: var(--tracking-heading);
   }
-  .close {
-    width: 2rem;
-    height: 2rem;
-    display: grid;
-    place-items: center;
-    flex: none;
-    padding: 0;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-muted);
-    cursor: pointer;
-  }
-  .close:hover { background: var(--color-background); color: var(--color-ink); }
-  .close:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
   .description { margin: .6rem 0 0; color: var(--color-muted); font-size: var(--type-small); line-height: 1.6; }
-  @media (forced-colors: active) {
-    .dialog { outline: 1px solid; }
-    .close:focus-visible { outline: 2px solid; }
-  }
+  .body { margin-top: 1.5rem; }
+  @media (forced-colors: active) { .dialog { outline: 1px solid; } }
 </style>

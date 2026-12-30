@@ -1,25 +1,24 @@
 // Mirrors the server's checks in backend/paperlark/auth.py.
 
+import { m } from "../../paraglide/messages";
+
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
-export const PASSWORD_HINT = "At least 12 characters.";
+export function passwordHint(): string {
+  return m.auth_password_hint();
+}
 
 export function emailError(value: string): string | undefined {
   const trimmed = value.trim();
-  return !trimmed ? "Enter your email address."
+  return !trimmed ? m.auth_email_missing()
     : EMAIL.test(trimmed) ? undefined
-    : "Enter a valid email address, like name@example.com.";
+    : m.auth_email_invalid();
 }
 
 export function newPasswordError(value: string): string | undefined {
-  return value.length < 12 ? "Use at least 12 characters." : undefined;
+  return value.length < 12 ? m.auth_password_too_short() : undefined;
 }
 
 export function repeatError(password: string, repeated: string): string | undefined {
-  return password === repeated ? undefined : "The passwords do not match.";
-}
-
-/** The server's explanation, without the status code in front. */
-export function reason(text: string): string {
-  return text.replace(/^HTTP \d+: /, "");
+  return password === repeated ? undefined : m.auth_passwords_differ();
 }

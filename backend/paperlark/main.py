@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator
 
 from fastapi import FastAPI
 
+from paperlark.api import errors
 from paperlark.api.auth import router as auth_router
 from paperlark.api.documents import router as documents_router
 from paperlark.api.folders import router as folders_router
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(title="Paperlark", version="0.0.1", lifespan=lifespan)
+errors.install(app)
 app.include_router(router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 app.include_router(users_router, prefix="/api")

@@ -8,6 +8,9 @@ body {
   font-size: var(--type-body);
 }
 
+/* Lists with a class are layout, not prose: no bullets or indent. */
+:where(ul[class], ol[class]) { margin: 0; padding: 0; list-style: none; }
+
 /* Hidden on screen but still read by assistive technology. */
 .sr-only {
   position: absolute;
@@ -29,7 +32,7 @@ body {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
   border: 3px solid transparent;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--color-line-strong);
   background-clip: padding-box;
 }
@@ -48,4 +51,12 @@ body {
   max-width: calc(var(--page-width) + 2 * var(--page-gutter));
   margin-inline: auto;
   padding: 2rem var(--page-gutter) 3rem;
+}
+
+/* Focus without an outline: interactive elements lift with the accent glow. Components with
+   their own focus style override this, since :where() adds no specificity. */
+:where(a, button, input, textarea, select, [tabindex]):focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+/* High-contrast modes drop shadows, so focus falls back to an outline there. */
+@media (forced-colors: active) {
+  :where(a, button, input, textarea, select, [tabindex]):focus-visible { outline: 2px solid; }
 }

@@ -13,31 +13,33 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from psycopg_pool import ConnectionPool
 
 from paperlark import auth
+from paperlark.core.errors import InvalidInput, UserError
 from paperlark.db import tenancy
 from paperlark.db.tenancy import TenantPool
+from paperlark.pipeline.profile import choose_language
 
 INVITATION_DAYS = 7
 # Serializes onboarding, so two visitors cannot both become the first user.
 SETUP_LOCK = 7_204_511
 
 
-class AccountError(Exception):
+class AccountError(UserError):
     pass
 
 
 class SetupClosed(AccountError):
     def __init__(self) -> None:
-        super().__init__("Paperlark is already set up. Sign in instead.")
+        super().__init__("Paperlark is already set up. Sign in instead.", "setup_closed")
 
 
 class EmailTaken(AccountError):
     def __init__(self) -> None:
-        super().__init__("A user with this email already exists")
+        super().__init__("A user with this email already exists", "email_taken")
 
 
 class InvitationInvalid(AccountError):
     def __init__(self) -> None:
-        super().__init__("This invitation is invalid, expired, or already used")
+        super().__init__("This invitation is invalid, expired, or already used", "invitation_invalid")
 
 
 class NotFound(AccountError):
@@ -50,7 +52,7 @@ class NotAllowed(AccountError):
 
 class ActorRemoved(AccountError):
     def __init__(self) -> None:
-        super().__init__("Authentication required")
+        super().__init__("Authentication required", "authentication_required")
 
 
 def slug_for(name: str) -> str:
@@ -71,7 +73,7 @@ def rename_tenant(pool: TenantPool, name: str) -> None:
 def _name(value: str) -> str:
     name = value.strip()
     if not 1 <= len(name) <= 255:
-        raise ValueError("Enter a name of at most 255 characters")
+        raise InvalidInput("Enter a name of at most 255 characters", "invalid_name", max=255)
     return name
 
 
@@ -85,10 +87,12 @@ def setup_required(pool: ConnectionPool) -> bool:
 
 def set_up(
     pool: ConnectionPool, data_root: Path, name: str, email: str, password: str, label: str,
+    language: str | None = None,
 ) -> tuple[str, auth.Principal]:
     """Name the tenant, create the first user, and sign them in.
 
     A tenant created beforehand on the command line is taken over, with its data.
+    `language` is the library's language, which is also the language of the interface.
     """
     name = _name(name)
     email = auth.require_email(email)
@@ -110,6 +114,8 @@ def set_up(
         tenancy.create_data_dir(data_root, tenant_id)
         conn.execute("SELECT set_config(%s, %s, true)", (tenancy.SETTING, str(tenant_id)))
         user_id = auth.insert_user(conn, email, password_hash)
+        if language is not None:
+            choose_language(conn, language)
         return auth.create_session(conn, tenant_id, user_id, email, "browser", label)
 
 
@@ -124,14 +130,14 @@ def remove_user(pool: TenantPool, actor_id: UUID, user_id: UUID) -> None:
     Nobody removes themselves, so a tenant always keeps at least one user.
     """
     if user_id == actor_id:
-        raise NotAllowed("You cannot remove your own account")
+        raise NotAllowed("You cannot remove your own account", "cannot_remove_self")
     with pool.connection(timeout=5) as conn, conn.transaction():
         # Locking all users keeps two of them from removing each other at once.
         users = {row["id"] for row in conn.execute("SELECT id FROM users ORDER BY id FOR UPDATE")}
         if actor_id not in users:
             raise ActorRemoved
         if user_id not in users:
-            raise NotFound("User not found")
+            raise NotFound("User not found", "user_not_found")
         conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
 
 
@@ -173,7 +179,7 @@ def revoke_invitation(pool: TenantPool, invitation_id: UUID) -> None:
         if conn.execute(
             "DELETE FROM invitations WHERE id = %s RETURNING id", (invitation_id,),
         ).fetchone() is None:
-            raise NotFound("Invitation not found")
+            raise NotFound("Invitation not found", "invitation_not_found")
 
 
 def _invitation_pool(pool: ConnectionPool, token: str) -> TenantPool:
@@ -248,7 +254,10 @@ def change_password(pool: TenantPool, principal: auth.Principal, current: str, n
             auth.count_failed_attempt(conn, principal.user_id)
     # Raised after the transaction, so that the failed attempt is counted.
     if not valid:
-        raise NotAllowed("The current password is incorrect, or the account is temporarily locked")
+        raise NotAllowed(
+            "The current password is incorrect, or the account is temporarily locked",
+            "current_password_incorrect",
+        )
 
 
 def reset_password(pool: ConnectionPool, email: str, password: str) -> None:
@@ -258,7 +267,7 @@ def reset_password(pool: ConnectionPool, email: str, password: str) -> None:
     with pool.connection(timeout=5) as conn:
         tenant_id = conn.execute("SELECT paperlark_login_tenant(%s) AS id", (email,)).fetchone()["id"]
     if tenant_id is None:
-        raise NotFound("User not found")
+        raise NotFound("User not found", "user_not_found")
     with TenantPool(pool, tenant_id).connection(timeout=5) as conn, conn.transaction():
         user = conn.execute(
             "UPDATE users SET password_hash = %s, failed_attempts = 0, locked_until = NULL "
@@ -266,5 +275,5 @@ def reset_password(pool: ConnectionPool, email: str, password: str) -> None:
             (password_hash, email),
         ).fetchone()
         if user is None:
-            raise NotFound("User not found")
+            raise NotFound("User not found", "user_not_found")
         conn.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))

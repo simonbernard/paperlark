@@ -4,7 +4,9 @@ import base64
 import json
 from typing import Annotated, Any
 
-from fastapi import HTTPException, Query
+from fastapi import Query
+
+from paperlark.api.errors import ApiError
 
 # How many items a page holds; listings show this many at a time unless asked for fewer.
 Limit = Annotated[int, Query(ge=1, le=200)]
@@ -18,9 +20,9 @@ def position(cursor: str | None) -> list[str] | None:
     try:
         value = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
     except (ValueError, UnicodeDecodeError):
-        raise HTTPException(status_code=422, detail="Invalid cursor") from None
+        raise ApiError(422, "invalid_cursor", "Invalid cursor") from None
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise HTTPException(status_code=422, detail="Invalid cursor")
+        raise ApiError(422, "invalid_cursor", "Invalid cursor")
     return value
 
 

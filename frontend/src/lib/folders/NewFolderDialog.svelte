@@ -1,15 +1,16 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type { Folder } from "../api";
-  import { message } from "../api";
+  import { m } from "../../paraglide/messages";
+  import { failedWithCode, message, type Folder } from "../api";
   import Alert from "../ui/Alert.svelte";
   import Button from "../ui/Button.svelte";
-  import FormActions from "../ui/FormActions.svelte";
   import Dialog from "../ui/Dialog.svelte";
+  import Form from "../ui/Form.svelte";
+  import FormActions from "../ui/FormActions.svelte";
   import SearchSelect from "../ui/SearchSelect.svelte";
   import TextArea from "../ui/TextArea.svelte";
   import TextField from "../ui/TextField.svelte";
-  import { TOP, folders as documentFolders, type Folders } from "./folders.svelte";
+  import { TOP, folderNameError, folders as documentFolders, type Folders } from "./folders.svelte";
 
   type Props = {
     open: boolean;
@@ -44,26 +45,19 @@
     void tick().then(() => form?.querySelector("input")?.focus());
   });
 
-  async function create(event: SubmitEvent) {
-    event.preventDefault();
+  async function create() {
     error = "";
-    const trimmed = name.trim();
-    nameError = !trimmed ? "Enter a name for the folder."
-      : trimmed.includes("/") ? "A folder name can't contain “/”."
-      : undefined;
-    if (nameError) {
-      form?.querySelector("input")?.focus();
-      return;
-    }
+    nameError = folderNameError(name);
+    if (nameError) return;
     saving = true;
     try {
-      const folder = await folders.create(trimmed, inside === TOP ? null : inside, description.trim());
+      const folder = await folders.create(name.trim(), inside === TOP ? null : inside, description.trim());
       open = false;
       onCreated(folder);
     } catch (caught) {
-      const text = message(caught);
-      if (text.startsWith("HTTP 409")) nameError = "A folder with this name already exists here.";
-      else error = text.replace(/^HTTP \d+: /, "");
+      // A name taken by another folder in the same place.
+      if (failedWithCode(caught, "folder_name_taken")) nameError = message(caught);
+      else error = message(caught);
     } finally {
       saving = false;
     }
@@ -72,32 +66,28 @@
 
 <Dialog
   bind:open
-  title="New folder"
+  title={m.folders_new_title()}
   description={photos
-    ? "Photos go where you put them; those without a folder go to the folder of the month they were taken."
-    : "Paperlark fills folders by itself: it adds documents that match the folder's name and description."}
+    ? m.folders_new_description_photos()
+    : m.folders_new_description_documents()}
 >
-  <form bind:this={form} class="form" onsubmit={create} novalidate>
+  <Form bind:ref={form} onsubmit={create}>
     {#if error}<Alert>{error}</Alert>{/if}
-    <TextField label="Name" bind:value={name} required maxlength={255} placeholder={photos ? "e.g. Holidays" : "e.g. Car"} error={nameError} oninput={() => (nameError = undefined)} />
-    <SearchSelect label="Inside" bind:value={inside} options={places} />
+    <TextField label={m.common_name()} bind:value={name} required maxlength={255} placeholder={photos ? m.folders_new_name_placeholder_photos() : m.folders_new_name_placeholder_documents()} error={nameError} oninput={() => (nameError = undefined)} />
+    <SearchSelect label={m.folders_inside()} bind:value={inside} options={places} />
     {#if !photos}
-    <TextArea
-      label="What belongs here? (optional)"
-      bind:value={description}
-      maxlength={1000}
-      rows={3}
-      placeholder="e.g. Insurance, repairs and taxes for our Golf"
-      hint="The more specific, the better Paperlark can tell what belongs here. You can change it later."
-    />
+      <TextArea
+        label={m.folders_new_what_belongs()}
+        bind:value={description}
+        maxlength={1000}
+        rows={3}
+        placeholder={m.folders_description_placeholder()}
+        hint={m.folders_new_description_hint()}
+      />
     {/if}
     <FormActions>
-      <Button variant="secondary" onclick={() => (open = false)}>Cancel</Button>
-      <Button type="submit" disabled={saving}>{saving ? "Creating…" : "Create folder"}</Button>
+      <Button variant="secondary" onclick={() => (open = false)}>{m.common_cancel()}</Button>
+      <Button type="submit" disabled={saving}>{saving ? m.folders_new_creating() : m.folders_new_create()}</Button>
     </FormActions>
-  </form>
+  </Form>
 </Dialog>
-
-<style>
-  .form { display: grid; gap: 1.25rem; margin-top: 1.5rem; }
-</style>

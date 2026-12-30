@@ -1,0 +1,62 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "uploads_step_identify_and_validate": "Checking the file",
+  "uploads_step_hash_and_store_original": "Storing the original",
+  "uploads_step_extract_technical_data": "Reading file details",
+  "uploads_step_extract_content": "Reading the text",
+  "uploads_step_describe_photo": "Describing the photo",
+  "uploads_step_extract_facts": "Finding the facts",
+  "uploads_step_register_document": "Naming and placing it",
+  "uploads_step_register_photo": "Placing it",
+  "uploads_step_match_folders": "Choosing folders",
+  "uploads_step_create_embeddings": "Preparing it for search",
+  "uploads_status_waiting": "Waiting to be processed…",
+  "uploads_status_step": "{step}…",
+  "uploads_status_finishing": "Finishing…",
+  "uploads_drop_title": "Drop to upload",
+  "uploads_drop_target": "to {target}",
+  "uploads_tray_uploading": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Uploading {count} file",
+        "countPlural=other": "Uploading {count} files"
+      }
+    }
+  ],
+  "uploads_tray_failed_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} upload failed",
+        "countPlural=other": "{count} uploads failed"
+      }
+    }
+  ],
+  "uploads_tray_failed": "Failed",
+  "uploads_tray_uploading_to": "Uploading to {target}…",
+  "uploads_pane_label": "Upload",
+  "uploads_pane_goes_to": "Goes to",
+  "uploads_pane_steps": "Steps",
+  "uploads_pane_file": "File",
+  "uploads_pane_destination_inbox": "Inbox, where Paperlark names and files it",
+  "uploads_pane_destination_month": "The folder of the month it was taken",
+  "uploads_pane_destination_root": "{root}, in no folder",
+  "uploads_pane_file_details": "{size} · uploaded {date}",
+  "uploads_pane_step_done": "done",
+  "uploads_pane_step_running": "running",
+  "uploads_pane_step_failed": "failed",
+  "uploads_pane_step_waiting": "waiting"
+}

@@ -1,0 +1,127 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "folders_name_required": "Enter a name for the folder.",
+  "folders_name_slash": "A folder name can't contain “/”.",
+  "folders_top_level": "{root} (top level)",
+  "folders_inside": "Inside",
+  "folders_description_placeholder": "e.g. Insurance, repairs and taxes for our Golf",
+  "folders_pane_label": "Folder settings",
+  "folders_pane_partners": "Partners",
+  "folders_pane_document_types": "Document types",
+  "folders_pane_tags": "Tags",
+  "folders_pane_documents": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} document",
+        "countPlural=other": "{count} documents"
+      }
+    }
+  ],
+  "folders_pane_photos": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} photo",
+        "countPlural=other": "{count} photos"
+      }
+    }
+  ],
+  "folders_pane_subfolders": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} subfolder",
+        "countPlural=other": "{count} subfolders"
+      }
+    }
+  ],
+  "folders_pane_delete_subfolders": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Its subfolder is deleted too.",
+        "countPlural=other": "Its {count} subfolders are deleted too."
+      }
+    }
+  ],
+  "folders_pane_delete_photos": "Its photos move to the trash, where you can restore them.",
+  "folders_pane_delete_documents": "Documents that are in no other folder move to the trash, where you can restore them.",
+  "folders_pane_saved_check": "Saved. Paperlark checks which documents fit now.",
+  "folders_pane_what_belongs": "What belongs here?",
+  "folders_pane_description_hint": "Paperlark files documents that match the folder's name and this description.",
+  "folders_pane_save_changes": "Save changes",
+  "folders_pane_learned": "What Paperlark learned",
+  "folders_pane_learned_empty": "Nothing yet. Paperlark learns from the documents you file here yourself.",
+  "folders_pane_contents": "Contents",
+  "folders_pane_delete": "Delete folder",
+  "folders_pane_delete_title": "Delete “{name}”?",
+  "folders_pane_deleting": "Deleting…",
+  "folders_new_title": "New folder",
+  "folders_new_description_photos": "Photos go where you put them; those without a folder go to the folder of the month they were taken.",
+  "folders_new_description_documents": "Paperlark fills folders by itself: it adds documents that match the folder's name and description.",
+  "folders_new_name_placeholder_photos": "e.g. Holidays",
+  "folders_new_name_placeholder_documents": "e.g. Car",
+  "folders_new_what_belongs": "What belongs here? (optional)",
+  "folders_new_description_hint": "The more specific, the better Paperlark can tell what belongs here. You can change it later.",
+  "folders_new_creating": "Creating…",
+  "folders_new_create": "Create folder",
+  "folders_suggestion_title": "New folder: {name}",
+  "folders_suggestion_label": "Suggested folder",
+  "folders_suggestion_lead": [
+    {
+      "declarations": [
+        "input count",
+        "input where",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Paperlark suggests a new folder {where} for {count} document that fit no existing folder.",
+        "countPlural=other": "Paperlark suggests a new folder {where} for {count} documents that fit no existing folder."
+      }
+    }
+  ],
+  "folders_suggestion_accept": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Create folder and file it",
+        "countPlural=other": "Create folder and file all {count}"
+      }
+    }
+  ],
+  "folders_suggestion_note": "Dismissed folders aren't suggested again. You can still create them yourself."
+}

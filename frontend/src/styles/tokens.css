@@ -1,4 +1,7 @@
-/* Design tokens: the only place colors, radii, and type are defined. */
+/* Design tokens: the only place colors, radii, type, layers, and motion are defined.
+   Breakpoints (media queries cannot read custom properties, so they are listed here):
+   640px phones, 900px panes cover the list instead of sitting beside it, 1024px the rail
+   stays expanded. Lists inside a page adapt to their own width with container queries. */
 :root {
   /* #c2410c keeps white text at WCAG AA contrast; the brighter orange is decorative only. */
   --color-ink: #1c1917;
@@ -16,15 +19,35 @@
   --color-accent-muted: #fed7aa;
   --color-accent-soft: #ffedd5;
   --color-on-accent: #fff;
+  /* Text and icons on the soft accent background, e.g. tags and highlighted options. */
+  --color-on-accent-soft: #9a3412;
   --color-error: #b42318;
   --color-error-soft: #fef3f2;
+  /* Ink at partial opacity: scrims behind dialogs and drops, controls laid over photos. */
+  --color-scrim: #1c191740;
+  --color-scrim-light: #1c191733;
+  --color-overlay: #1c1917a6;
+  --color-overlay-strong: #1c1917e6;
+  --color-on-overlay: #fff;
 
+  --radius-xs: 6px;
   --radius-sm: 10px;
   --radius-md: 16px;
   --radius-lg: 24px;
+  --radius-full: 999px;
 
   /* Buttons and form fields share it, so they line up. */
   --control-height: 3.05rem;
+  /* Square icon buttons, from the chip's remove button to the photo viewer's arrows. */
+  --control-xs: 1.5rem;
+  --control-sm: 1.75rem;
+  --control-md: 2rem;
+  --control-lg: 2.5rem;
+  --control-xl: 3.25rem;
+  /* Rows in the rail and other navigation lists. */
+  --nav-row-height: 2.35rem;
+  /* Rows of a list reach into the page margin by this much, so their icons line up with the title. */
+  --row-inset: .9rem;
 
   /* Elevation instead of borders, always outside the element:
      sm for controls and fields, md for floating pieces, lg for cards. */
@@ -42,15 +65,45 @@
   --type-display: clamp(2.8rem, 4.8vw, 4.6rem);
   --type-heading: 2rem;
   --type-brand: 1.6rem;
+  --type-title: 1.25rem;
+  --type-lead: 1.1rem;
   --type-body: 1rem;
   --type-small: .875rem;
   --type-caption: .7rem;
 
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 650;
+  --weight-bold: 700;
+
+  /* Headings in the serif tighten; small capitals spread out. */
+  --tracking-brand: -.06em;
+  --tracking-display: -.05em;
+  --tracking-heading: -.035em;
+  --tracking-title: -.02em;
+  --tracking-caps: .14em;
+
+  /* Layers, lowest first. */
+  --z-sticky: 1;
+  --z-rail: 20;
+  --z-pane: 30;
+  --z-tray: 40;
+  --z-drop: 50;
+  --z-dialog: 60;
+  --z-popover: 70;
+  --z-viewer: 100;
+
+  --duration-fast: .15s;
+  --duration-medium: .2s;
+  --ease: ease;
+
   /* The main panel's content: one width, centred, so titles stay put between pages. */
   --page-width: 56rem;
+  /* Galleries use the width a list of documents leaves empty. */
+  --page-width-wide: 96rem;
   --page-gutter: clamp(1.5rem, 4vw, 3rem);
 }
 
-@media (max-width: 850px) {
+@media (max-width: 900px) {
   :root { --type-display: clamp(2.8rem, 8vw, 4rem); }
 }

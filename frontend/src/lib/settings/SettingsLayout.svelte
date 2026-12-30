@@ -1,8 +1,11 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { m } from "../../paraglide/messages";
+  import PageHeader from "../ui/PageHeader.svelte";
 
   type Props = {
     title: string;
+    /** The page's sections; see Section with level 2 and loose spacing. */
     children: Snippet;
   };
 
@@ -10,17 +13,10 @@
 </script>
 
 <div class="settings page">
-  <h1 class="title">{title}</h1>
+  <PageHeader {title} crumbs={[{ key: "settings", label: m.shell_settings() }]} />
   {@render children()}
 </div>
 
 <style>
   .settings { display: grid; gap: 2.5rem; }
-  .title {
-    margin: 0;
-    font-family: var(--font-heading);
-    font-size: var(--type-heading);
-    font-weight: 400;
-    letter-spacing: -.035em;
-  }
 </style>

@@ -3,6 +3,8 @@
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import X from "@lucide/svelte/icons/x";
   import type { Snippet } from "svelte";
+  import { m } from "../../paraglide/messages";
+  import IconButton from "./IconButton.svelte";
 
   type Props = {
     title: string;
@@ -22,13 +24,15 @@
       <header class="header">
         <!-- Announces changes such as "2 uploads complete" without moving focus. -->
         <h2 class="title" aria-live="polite">{title}</h2>
-        <Collapsible.Trigger aria-label={open ? "Minimize" : "Expand"} title={open ? "Minimize" : "Expand"}>
+        <Collapsible.Trigger>
           {#snippet child({ props })}
-            <button {...props} class="action toggle"><ChevronDown size={18} aria-hidden="true" /></button>
+            <IconButton {...props} label={open ? m.ui_floating_panel_minimize() : m.ui_floating_panel_expand()} size="md" variant="ghost">
+              <span class={["chevron", { flipped: !open }]}><ChevronDown size={18} aria-hidden="true" /></span>
+            </IconButton>
           {/snippet}
         </Collapsible.Trigger>
         {#if onClose}
-          <button class="action" aria-label="Close" title="Close" onclick={onClose}><X size={18} aria-hidden="true" /></button>
+          <IconButton label={m.common_close()} size="md" variant="ghost" onclick={onClose}><X size={18} aria-hidden="true" /></IconButton>
         {/if}
       </header>
       <Collapsible.Content>
@@ -47,27 +51,10 @@
     box-shadow: var(--shadow-lg);
   }
   .header { display: flex; align-items: center; gap: .25rem; padding: .65rem .6rem .65rem 1.1rem; }
-  .title { min-width: 0; flex: 1; margin: 0; font-size: var(--type-small); font-weight: 650; }
-  .action {
-    width: 2rem;
-    height: 2rem;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-muted);
-    cursor: pointer;
-    transition: background .15s ease, transform .15s ease;
-  }
-  .action:hover { background: var(--color-background); color: var(--color-ink); }
-  .action:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  .toggle[data-state="closed"] { transform: rotate(180deg); }
+  .title { min-width: 0; flex: 1; margin: 0; font-size: var(--type-small); font-weight: var(--weight-semibold); }
+  .chevron { display: grid; transition: transform var(--duration-fast) var(--ease); }
+  .flipped { transform: rotate(180deg); }
   .body { max-height: 18rem; overflow-y: auto; padding: 0 .6rem .6rem; }
   .body[hidden] { display: none; }
-  @media (forced-colors: active) {
-    .panel { outline: 1px solid; }
-    .action:focus-visible { outline: 2px solid; }
-  }
+  @media (forced-colors: active) { .panel { outline: 1px solid; } }
 </style>

@@ -11,6 +11,7 @@ from typing import Any
 
 from psycopg import Connection
 
+from paperlark.core.errors import UserError
 from paperlark.db.tenancy import TenantPool
 
 Row = dict[str, Any]
@@ -28,8 +29,10 @@ def language(pool: TenantPool) -> str:
     return saved["language"] if saved else DEFAULT_LANGUAGE
 
 
-class LanguageLocked(ValueError):
+class LanguageLocked(UserError, ValueError):
     """The library holds documents written in the current language."""
+
+    code = "language_locked"
 
 
 def holds_documents(connection: Connection[Row]) -> bool:
@@ -40,6 +43,19 @@ def holds_documents(connection: Connection[Row]) -> bool:
 def language_locked(pool: TenantPool) -> bool:
     with pool.connection(timeout=5) as connection:
         return holds_documents(connection)
+
+
+def choose_language(connection: Connection[Row], language: str) -> None:
+    """The language picked when setting up; a library taken over with documents keeps its own."""
+    if holds_documents(connection):
+        return
+    connection.execute(
+        """
+        INSERT INTO settings (language) VALUES (%s)
+        ON CONFLICT (tenant_id) DO UPDATE SET language = EXCLUDED.language, updated_at = now()
+        """,
+        (language,),
+    )
 
 
 def save_profile(pool: TenantPool, language: str, profile: str) -> None:

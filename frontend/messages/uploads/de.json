@@ -1,0 +1,62 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "uploads_step_identify_and_validate": "Datei wird geprüft",
+  "uploads_step_hash_and_store_original": "Original wird gespeichert",
+  "uploads_step_extract_technical_data": "Dateidetails werden gelesen",
+  "uploads_step_extract_content": "Text wird gelesen",
+  "uploads_step_describe_photo": "Foto wird beschrieben",
+  "uploads_step_extract_facts": "Angaben werden gesucht",
+  "uploads_step_register_document": "Wird benannt und abgelegt",
+  "uploads_step_register_photo": "Wird abgelegt",
+  "uploads_step_match_folders": "Ordner werden gewählt",
+  "uploads_step_create_embeddings": "Wird für die Suche vorbereitet",
+  "uploads_status_waiting": "Wartet auf Verarbeitung …",
+  "uploads_status_step": "{step} …",
+  "uploads_status_finishing": "Wird abgeschlossen …",
+  "uploads_drop_title": "Zum Hochladen ablegen",
+  "uploads_drop_target": "nach {target}",
+  "uploads_tray_uploading": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} Datei wird hochgeladen",
+        "countPlural=other": "{count} Dateien werden hochgeladen"
+      }
+    }
+  ],
+  "uploads_tray_failed_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} Upload fehlgeschlagen",
+        "countPlural=other": "{count} Uploads fehlgeschlagen"
+      }
+    }
+  ],
+  "uploads_tray_failed": "Fehlgeschlagen",
+  "uploads_tray_uploading_to": "Wird nach {target} hochgeladen …",
+  "uploads_pane_label": "Upload",
+  "uploads_pane_goes_to": "Ziel",
+  "uploads_pane_steps": "Schritte",
+  "uploads_pane_file": "Datei",
+  "uploads_pane_destination_inbox": "Eingang, wo Paperlark sie benennt und ablegt",
+  "uploads_pane_destination_month": "Der Ordner des Monats, in dem es aufgenommen wurde",
+  "uploads_pane_destination_root": "{root}, in keinem Ordner",
+  "uploads_pane_file_details": "{size} · hochgeladen am {date}",
+  "uploads_pane_step_done": "erledigt",
+  "uploads_pane_step_running": "läuft",
+  "uploads_pane_step_failed": "fehlgeschlagen",
+  "uploads_pane_step_waiting": "wartet"
+}

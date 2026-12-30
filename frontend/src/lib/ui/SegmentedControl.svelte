@@ -1,8 +1,8 @@
 <script lang="ts" generics="T extends string">
   import { ToggleGroup } from "bits-ui";
-  import type { Component } from "svelte";
+  import type { IconComponent } from "./types";
 
-  type Option = { value: T; label: string; icon?: Component<{ size?: number; "aria-hidden"?: "true" }> };
+  type Option = { value: T; label: string; icon?: IconComponent };
 
   type Props = {
     value: T;
@@ -18,6 +18,7 @@
   };
 
   let { value = $bindable(), options, label, orientation = "horizontal", compact = false, onPick }: Props = $props();
+  const vertical = $derived(orientation === "vertical");
 </script>
 
 <!-- Clicking the active item would empty a single-choice group. The function binding makes
@@ -33,11 +34,16 @@
   aria-label={label}
 >
   {#snippet child({ props })}
-    <div {...props} class={["group", orientation, { compact }]}>
+    <div {...props} class={["group", orientation]}>
       {#each options as option (option.value)}
         <ToggleGroup.Item value={option.value}>
           {#snippet child({ props })}
-            <button {...props} class={["item", { compact }]} title={compact ? option.label : undefined}>
+            <!-- Vertical, the options are navigation rows, like the rail's other entries. -->
+            <button
+              {...props}
+              class={vertical ? ["pl-nav-row", compact && "pl-nav-row-compact"] : "item"}
+              title={compact ? option.label : undefined}
+            >
               {#if option.icon}<option.icon size={18} aria-hidden="true" />{/if}
               <span class={{ "sr-only": compact }}>{option.label}</span>
             </button>
@@ -50,34 +56,26 @@
 
 <style>
   .group { display: inline-flex; gap: .25rem; }
-  .horizontal { padding: .25rem; border-radius: 999px; background: var(--color-line); }
+  .horizontal { padding: .25rem; border-radius: var(--radius-full); background: var(--color-line); }
   .vertical { display: flex; flex-direction: column; gap: .15rem; }
   .item {
-    min-height: 2.25rem;
+    min-height: var(--nav-row-height);
     display: flex;
     align-items: center;
     gap: .6rem;
     padding: 0 1rem;
     border: none;
-    border-radius: 999px;
+    border-radius: var(--radius-full);
     background: transparent;
     color: var(--color-muted);
     font-family: var(--font-body);
     font-size: var(--type-small);
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
     white-space: nowrap;
     cursor: pointer;
-    transition: background .15s ease, box-shadow .15s ease, color .15s ease;
+    transition: background var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
   }
-  .vertical .item { min-height: 2.35rem; padding: 0 .7rem; border-radius: var(--radius-sm); color: var(--color-ink); font-weight: 400; }
-  .vertical .item.compact { width: 2.35rem; justify-content: center; padding: 0; }
   .item:hover { color: var(--color-ink); }
-  .vertical .item:hover { background: var(--color-surface); box-shadow: var(--shadow-sm); }
   .item[data-state="on"] { background: var(--color-surface); box-shadow: var(--shadow-sm); color: var(--color-ink); }
-  .vertical .item[data-state="on"] { color: var(--color-accent); font-weight: 650; }
-  .item:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  @media (forced-colors: active) {
-    .item:focus-visible { outline: 2px solid; }
-    .item[data-state="on"] { text-decoration: underline; }
-  }
+  @media (forced-colors: active) { .item[data-state="on"] { text-decoration: underline; } }
 </style>

@@ -1,8 +1,10 @@
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from psycopg import Error
 from psycopg_pool import PoolTimeout
+
+from paperlark.api.errors import ApiError
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -20,5 +22,5 @@ def ready(request: Request) -> dict[str, str]:
             conn.execute("SELECT 1")
     except (Error, PoolTimeout):
         logger.exception("Database readiness check failed")
-        raise HTTPException(status_code=503, detail="Database unavailable")
+        raise ApiError(503, "database_unavailable", "Database unavailable")
     return {"status": "ready"}

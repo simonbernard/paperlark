@@ -1,0 +1,23 @@
+{
+  "$schema": "https://inlang.com/schema/project-settings",
+  "baseLocale": "en",
+  "locales": ["en", "de"],
+  "modules": [
+    "https://cdn.jsdelivr.net/npm/@inlang/plugin-message-format@4.5.0/dist/index.js",
+    "https://cdn.jsdelivr.net/npm/@inlang/plugin-m-function-matcher@2.3.0/dist/index.js"
+  ],
+  "plugin.inlang.messageFormat": {
+    "pathPattern": [
+      "./messages/common/{locale}.json",
+      "./messages/errors/{locale}.json",
+      "./messages/auth/{locale}.json",
+      "./messages/shell/{locale}.json",
+      "./messages/settings/{locale}.json",
+      "./messages/folders/{locale}.json",
+      "./messages/documents/{locale}.json",
+      "./messages/search/{locale}.json",
+      "./messages/photos/{locale}.json",
+      "./messages/uploads/{locale}.json"
+    ]
+  }
+}

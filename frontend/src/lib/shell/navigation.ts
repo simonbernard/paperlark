@@ -1,3 +1,5 @@
+import { m } from "../../paraglide/messages";
+
 /** What the documents area shows: the search home, the inbox, the trash, the root, or a folder. */
 export type Place =
   | { kind: "home" }
@@ -36,5 +38,19 @@ export type Pane =
   | { kind: "folder" }
   | { kind: "new-folder"; path: string };
 
-export const ROOT_NAME = "Archive";
-export const PHOTOS_ROOT_NAME = "All photos";
+export function samePane(a: Pane | null, b: Pane | null): boolean {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "new-folder" && b.kind === "new-folder") return a.path === b.path;
+  if ("id" in a && "id" in b) return a.id === b.id;
+  return true;
+}
+
+/** What the top of the documents library is called. */
+export function rootName(): string {
+  return m.common_archive();
+}
+
+/** What the top of the media library is called. */
+export function photosRootName(): string {
+  return m.common_all_photos();
+}

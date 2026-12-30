@@ -60,14 +60,21 @@ class TestAccounts(ApiTestCase):
         with self.raw_pool.connection() as conn:
             conn.execute("DELETE FROM tenants WHERE id <> %s", (self.tenant_id,))
         self.assertEqual(self.client.get("/api/auth/setup").json(), {"required": True})
-        body = {"name": "  Smith family ", "email": self.email, "password": PASSWORD}
+        body = {"name": "  Smith family ", "email": self.email, "password": PASSWORD, "language": "en"}
+        short = self.client.post("/api/auth/setup", json={**body, "password": "short"}, headers=TESTER)
+        self.assertEqual(
+            (short.status_code, short.json()["code"], short.json()["params"]),
+            (422, "invalid_request", {"fields": ["password"]}),
+        )
         response = self.client.post("/api/auth/setup", json=body, headers=TESTER)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["tenant_id"], str(self.tenant_id))
-        self.assertEqual(self.client.get("/api/settings").json()["name"], "Smith family")
+        settings = self.client.get("/api/settings").json()
+        self.assertEqual((settings["name"], settings["settings"]["language"]), ("Smith family", "en"))
         self.assertEqual(self.client.get("/api/auth/setup").json(), {"required": False})
         again = {**body, "email": self.address()}
-        self.assertEqual(self.browser().post("/api/auth/setup", json=again, headers=TESTER).status_code, 409)
+        closed = self.browser().post("/api/auth/setup", json=again, headers=TESTER)
+        self.assertEqual((closed.status_code, closed.json()["code"]), (409, "setup_closed"))
 
     def test_invitation_is_single_use_replaceable_and_expires(self):
         self.signed_in()

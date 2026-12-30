@@ -1,11 +1,13 @@
 <script lang="ts">
   import { Collapsible } from "bits-ui";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
-  import type { Component, Snippet } from "svelte";
+  import type { Snippet } from "svelte";
+  import { m } from "../../paraglide/messages";
+  import type { IconComponent } from "./types";
 
   type Props = {
     label: string;
-    icon?: Component<{ size?: number; "aria-hidden"?: "true" }>;
+    icon?: IconComponent;
     count?: number;
     active?: boolean;
     depth?: number;
@@ -26,14 +28,19 @@
   <!-- The expand arrow hangs into the space left of the row (the sidebar's padding, or the
        parent's indent), so items line up whether or not they can expand. -->
   <div class="row" style:--depth={depth}>
-    <button class={["item", { active, compact }]} aria-current={active ? "page" : undefined} title={compact ? label : undefined} {onclick}>
+    <button
+      class={["pl-nav-row", "item", compact && "pl-nav-row-compact"]}
+      aria-current={active ? "page" : undefined}
+      title={compact ? label : undefined}
+      {onclick}
+    >
       {#if Icon}<Icon size={18} aria-hidden="true" />{/if}
       <span class={compact ? "sr-only" : "label"}>{label}</span>
       {#if count && !compact}<span class="count">{count}</span>{/if}
     </button>
     {#if actions && !compact}<span class="actions">{@render actions()}</span>{/if}
     {#if children && !compact}
-      <Collapsible.Trigger aria-label={`${open ? "Collapse" : "Expand"} ${label}`}>
+      <Collapsible.Trigger aria-label={open ? m.ui_nav_item_collapse({ label }) : m.ui_nav_item_expand({ label })}>
         {#snippet child({ props })}
           <button {...props} class="toggle"><ChevronRight size={14} aria-hidden="true" /></button>
         {/snippet}
@@ -58,13 +65,13 @@
 {/if}
 
 <style>
-  .node { list-style: none; }
-  .children { margin: 0; padding: 0; }
   .children[hidden] { display: none; }
   .row { position: relative; display: flex; align-items: center; padding-left: calc(var(--depth) * 1rem); }
-  .actions { position: absolute; right: .35rem; display: flex; opacity: 0; transition: opacity .15s ease; }
+  .item:not(.pl-nav-row-compact) { flex: 1; }
+  .actions { position: absolute; right: .35rem; display: flex; opacity: 0; transition: opacity var(--duration-fast) var(--ease); }
   .row:hover .actions, .row:focus-within .actions { opacity: 1; }
   .row:hover .count, .row:focus-within .count { visibility: hidden; }
+  @media (hover: none) { .actions { opacity: 1; } }
   .toggle {
     position: absolute;
     left: calc(var(--depth) * 1rem - 1rem);
@@ -74,39 +81,13 @@
     place-items: center;
     padding: 0;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--color-muted);
     cursor: pointer;
-    transition: transform .15s ease;
+    transition: transform var(--duration-fast) var(--ease);
   }
   .toggle[data-state="open"] { transform: rotate(90deg); }
-  .item {
-    min-width: 0;
-    min-height: 2.35rem;
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: .6rem;
-    padding: 0 .7rem;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-ink);
-    font-family: var(--font-body);
-    font-size: var(--type-small);
-    text-align: left;
-    cursor: pointer;
-    transition: background .15s ease, box-shadow .15s ease;
-  }
-  .item:hover { background: var(--color-surface); box-shadow: var(--shadow-sm); }
-  .item.active { background: var(--color-surface); box-shadow: var(--shadow-sm); color: var(--color-accent); font-weight: 650; }
-  .item.compact { width: 2.35rem; flex: none; justify-content: center; padding: 0; }
-  .label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .count { color: var(--color-muted); font-size: var(--type-caption); font-weight: 650; }
-  .item:focus-visible, .toggle:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  @media (forced-colors: active) {
-    .item:focus-visible, .toggle:focus-visible { outline: 2px solid; }
-    .item.active { text-decoration: underline; }
-  }
+  .label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .count { color: var(--color-muted); font-size: var(--type-caption); font-weight: var(--weight-semibold); }
 </style>

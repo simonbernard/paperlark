@@ -1,6 +1,9 @@
 // Requests against the Paperlark API and the shapes it returns.
 
-export const REQUEST = { "X-Paperlark-Request": "1" };
+import { errorText, unreachableText } from "./errors";
+
+/** Sent with every request that changes something; the server refuses those without it (CSRF). */
+export const CSRF_HEADER = { "X-Paperlark-Request": "1" };
 export type Library = "documents" | "photos";
 
 export type Folder = {
@@ -149,13 +152,50 @@ export type SearchResponse = {
   next_offset: number | null;
 };
 
+/** What a preview file shows; the server writes JPEG images and plain text (see pipeline/archive.py). */
+export function previewKind(path: string | null): "image" | "text" | null {
+  if (path?.endsWith(".jpg")) return "image";
+  if (path?.endsWith(".txt")) return "text";
+  return null;
+}
+
+/** A request the server answered with an error; `message` is the server's English explanation. */
+export class ApiError extends Error {
+  readonly status: number;
+  /** The server's stable name for what went wrong, e.g. "folder_name_taken", when it sends one. */
+  readonly code: string | null;
+  /** Values for the text of `code`, e.g. `{ documents: 3 }`. */
+  readonly params: Record<string, unknown>;
+
+  constructor(status: number, detail: string, code: string | null = null, params: Record<string, unknown> = {}) {
+    super(detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.params = params;
+  }
+}
+
+/** Whether the server named the failure with this code, e.g. "folder_name_taken". */
+export function failedWithCode(caught: unknown, code: string): boolean {
+  return caught instanceof ApiError && caught.code === code;
+}
+
 export async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, options);
   if (!response.ok) {
-    let detail: unknown = await response.text();
-    try { detail = JSON.parse(detail as string).detail ?? detail; } catch { /* plain text */ }
-    const text = typeof detail === "string" ? detail : JSON.stringify(detail);
-    throw new Error(`HTTP ${response.status}: ${text}`);
+    const text = await response.text();
+    let detail: unknown = text;
+    let code: string | null = null;
+    let params: Record<string, unknown> = {};
+    try {
+      const body = JSON.parse(text);
+      detail = body.detail ?? text;
+      code = typeof body.code === "string" ? body.code : null;
+      if (body.params && typeof body.params === "object") params = body.params;
+    } catch { /* plain text */ }
+    const shown = typeof detail === "string" ? detail : JSON.stringify(detail);
+    throw new ApiError(response.status, shown || `HTTP ${response.status}`, code, params);
   }
   if (response.status === 204) return undefined as T;
   return response.json();
@@ -164,17 +204,16 @@ export async function request<T>(url: string, options: RequestInit = {}): Promis
 export function send<T>(url: string, method: string, body?: unknown): Promise<T> {
   return request<T>(url, {
     method,
-    headers: body === undefined ? REQUEST : { ...REQUEST, "Content-Type": "application/json" },
+    headers: body === undefined ? CSRF_HEADER : { ...CSRF_HEADER, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
 
+/** What went wrong, for showing to the user in the interface language. */
 export function message(caught: unknown): string {
-  return caught instanceof Error ? caught.message : "Unknown error";
-}
-
-export function bytes(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KiB`;
-  return `${(size / 1024 / 1024).toFixed(1)} MiB`;
+  if (caught instanceof ApiError) {
+    // Without a code the answer came from the proxy, e.g. while the API restarts.
+    return errorText(caught.code ?? (caught.status >= 500 ? "service_unavailable" : null), caught.params);
+  }
+  return caught instanceof TypeError ? unreachableText() : errorText(null);
 }

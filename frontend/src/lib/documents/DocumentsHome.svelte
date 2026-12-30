@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { m } from "../../paraglide/messages";
+  import BrandMark from "../ui/BrandMark.svelte";
+  import Button from "../ui/Button.svelte";
+  import Note from "../ui/Note.svelte";
   import SearchField from "../ui/SearchField.svelte";
 
   let { onUpload, onSearch }: { onUpload: () => void; onSearch: (query: string) => void } = $props();
@@ -8,13 +12,14 @@
 
 <div class="home">
   <div class="search">
+    <div class="brand"><BrandMark size="7rem" /></div>
     <SearchField
       bind:value={query}
-      label="Search documents"
-      placeholder={'Search your documents – "in quotes" for exact words'}
+      label={m.documents_home_search()}
+      placeholder={m.documents_search_placeholder()}
       onSearch={(q) => q && onSearch(q)}
     />
-    <p class="hint">or <button class="link" onclick={onUpload}>upload files</button> to the Inbox</p>
+    <div class="hint"><Note>{m.documents_home_upload_before()} <Button variant="link" onclick={onUpload}>{m.documents_home_upload_link()}</Button> {m.documents_home_upload_after()}</Note></div>
   </div>
 </div>
 
@@ -24,21 +29,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 2rem clamp(1.5rem, 4vw, 3rem) 18vh;
+    padding: 2rem var(--page-gutter) 18vh;
   }
   .search { width: 100%; max-width: 44rem; display: grid; gap: 1rem; }
-  .hint { margin: 0; color: var(--color-muted); font-size: var(--type-small); text-align: center; }
-  .link {
-    padding: 0;
-    border: none;
-    border-radius: 4px;
-    background: none;
-    color: var(--color-accent);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .link:hover { text-decoration: underline; }
-  .link:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  @media (forced-colors: active) { .link:focus-visible { outline: 2px solid; } }
+  .brand { justify-self: center; margin-bottom: 1.5rem; filter: drop-shadow(0 16px 32px #c2410c40); }
+  .hint { text-align: center; }
 </style>

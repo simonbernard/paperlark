@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
+from paperlark.core.errors import InvalidInput
 from paperlark.db.tenancy import TenantPool
 
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
@@ -25,7 +26,7 @@ class Principal:
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
     if not 12 <= len(password) <= 1024:
-        raise ValueError("Password must be between 12 and 1024 characters")
+        raise InvalidInput("Password must be between 12 and 1024 characters", "invalid_password", min=12, max=1024)
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.scrypt(
         password.encode("utf-8"), salt=salt, n=32768, r=8, p=3, maxmem=128 * 1024 * 1024,
@@ -56,7 +57,7 @@ def normalize_email(value: str) -> str | None:
 def require_email(value: str) -> str:
     normalized = normalize_email(value)
     if normalized is None:
-        raise ValueError("Enter a valid email address")
+        raise InvalidInput("Enter a valid email address", "invalid_email")
     return normalized
 
 

@@ -3,43 +3,33 @@
   import type { Snippet } from "svelte";
 
   type Props = Button.RootProps & {
-    /** Read by assistive technology, since the button shows only an icon. */
+    /** Read by assistive technology and shown as a tooltip, since the button shows only an icon. */
     label: string;
+    /** A different tooltip, e.g. naming the keyboard shortcut. */
+    tooltip?: string;
     children: Snippet;
+    /** xs inside chips, sm in dense rows, md in panes and dialogs, lg in toolbars, xl for big arrows. */
+    size?: "xs" | "sm" | "md" | "lg" | "xl";
+    /** ghost: quiet, in panes; raised: round and lifts on hover, in toolbars; floating: always
+        lifted, over full-screen content; overlay: on a photo; inherit: takes the text colour around it. */
+    variant?: "ghost" | "raised" | "floating" | "overlay" | "inherit";
+    /** Accent for the action a row suggests, e.g. accepting. */
+    accent?: boolean;
     /** For buttons that open something, e.g. a pane: whether it is open. */
     pressed?: boolean;
   };
 
-  let { label, children, pressed, ...rest }: Props = $props();
+  let {
+    label, tooltip = label, children, size = "lg", variant = "raised", accent = false, pressed, ref = $bindable(null), ...rest
+  }: Props = $props();
   const rootProps = $derived({ type: "button", ...rest } as Button.RootProps);
+  const classes = $derived(
+    ["pl-icon-button", size !== "lg" && `pl-icon-button-${size}`, `pl-icon-button-${variant}`, accent && "pl-icon-button-accent"]
+      .filter(Boolean).join(" "),
+  );
 </script>
 
-<Button.Root {...rootProps} class={["pl-icon-button", pressed && "pl-icon-button-pressed"].filter(Boolean).join(" ")} aria-label={label} title={label} aria-pressed={pressed}>
+<!-- Styles: .pl-icon-button in styles/controls.css, since Bits UI renders the element. -->
+<Button.Root bind:ref {...rootProps} class={classes} aria-label={label} title={tooltip} aria-pressed={pressed}>
   {@render children()}
 </Button.Root>
-
-<style>
-  /* Bits UI renders the element, so styles are global under the pl-icon-button prefix. */
-  :global(.pl-icon-button) {
-    width: 2.5rem;
-    height: 2.5rem;
-    display: inline-grid;
-    place-items: center;
-    flex: none;
-    padding: 0;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--color-muted);
-    cursor: pointer;
-    transition: background .15s ease, box-shadow .15s ease;
-  }
-  :global(.pl-icon-button:hover), :global(.pl-icon-button-pressed) {
-    background: var(--color-surface);
-    box-shadow: var(--shadow-sm);
-    color: var(--color-ink);
-  }
-  :global(.pl-icon-button-pressed) { color: var(--color-accent); }
-  :global(.pl-icon-button:focus-visible) { outline: none; box-shadow: var(--shadow-focus); }
-  @media (forced-colors: active) { :global(.pl-icon-button:focus-visible) { outline: 2px solid; } }
-</style>

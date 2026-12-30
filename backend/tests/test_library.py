@@ -570,6 +570,9 @@ class LibraryTests(ApiTestCase):
         with patch("paperlark.api.folders.CONFIRM_ABOVE", 0):
             refused = self.client.delete(f"/api/folders/{auto}", headers=TESTER)
             self.assertEqual(refused.status_code, 409)
+            self.assertEqual(
+                (refused.json()["code"], refused.json()["params"]), ("confirm_trash", {"documents": 2}),
+            )
             deleted = self.client.delete(f"/api/folders/{auto}?confirm=true", headers=TESTER).json()
         self.assertEqual(deleted["trashed_documents"], 2)
         self.assertEqual(len(self.client.get("/api/documents?trash=true").json()["items"]), 2)
@@ -579,12 +582,12 @@ class LibraryTests(ApiTestCase):
         auto = self.folder("Auto")
         child = self.folder("Versicherung", auto)
         duplicate = self.client.post("/api/folders", json={"name": "auto"}, headers=TESTER)
-        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual((duplicate.status_code, duplicate.json()["code"]), (409, "folder_name_taken"))
+        self.assertEqual(duplicate.json()["detail"], "A folder with this name already exists here")
         cycle = self.client.patch(f"/api/folders/{auto}", json={"parent_id": child}, headers=TESTER)
-        self.assertEqual(cycle.status_code, 409)
-        self.assertEqual(
-            self.client.post("/api/folders", json={"name": "a/b"}, headers=TESTER).status_code, 422,
-        )
+        self.assertEqual((cycle.status_code, cycle.json()["code"]), (409, "folder_into_itself"))
+        invalid = self.client.post("/api/folders", json={"name": "a/b"}, headers=TESTER)
+        self.assertEqual((invalid.status_code, invalid.json()["code"]), (422, "invalid_folder_name"))
         renamed = self.client.patch(f"/api/folders/{auto}", json={"name": "Fahrzeuge"}, headers=TESTER)
         self.assertEqual(renamed.json()["path"], "Fahrzeuge")
         paths = {item["id"]: item["path"] for item in self.client.get("/api/folders").json()}
@@ -655,7 +658,7 @@ class LibraryTests(ApiTestCase):
         self.assertIsNone(exact["next"])
         for cursor in ["nonsense", first["next"] + "x", "WyJ4Il0"]:
             response = self.client.get(f"/api/documents?trash=true&after={cursor}")
-            self.assertEqual(response.status_code, 422, cursor)
+            self.assertEqual((response.status_code, response.json()["code"]), (422, "invalid_cursor"), cursor)
 
     def test_moving_a_photo_to_another_month_corrects_its_date(self):
         photos = []

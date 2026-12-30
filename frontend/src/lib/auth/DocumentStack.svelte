@@ -1,3 +1,4 @@
+<!-- Decoration only. The empty script makes svelte-check type this file as a component. -->
 <script lang="ts"></script>
 
 <div class="stack" aria-hidden="true">
@@ -52,7 +53,7 @@
   .sun { fill: var(--color-accent-bright); }
   .hill-back { fill: var(--color-accent-light); }
   .hill-front { fill: var(--color-accent); }
-  .line { height: 3px; flex: none; border-radius: 3px; background: var(--color-line); }
+  .line { height: 3px; flex: none; border-radius: var(--radius-full); background: var(--color-line); }
   .line.short { width: 55%; }
   .back .line { background: var(--color-accent-muted); }
   .meta {
@@ -61,7 +62,7 @@
     margin-top: auto;
     color: var(--color-muted);
     font-size: var(--type-caption);
-    font-weight: 700;
+    font-weight: var(--weight-bold);
     letter-spacing: .04em;
   }
 </style>

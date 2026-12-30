@@ -17,8 +17,9 @@
     <div {...props} class="disclosure">
       <Collapsible.Trigger>
         {#snippet child({ props })}
+          <!-- Reads like a section heading (see SectionHeading), with an arrow that turns when open. -->
           <button {...props} class="trigger">
-            <ChevronRight class="chevron" size={14} aria-hidden="true" />
+            <span class="chevron"><ChevronRight size={14} aria-hidden="true" /></span>
             <span>{title}</span>
           </button>
         {/snippet}
@@ -39,20 +40,18 @@
     justify-self: start;
     padding: .15rem .25rem .15rem 0;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     background: none;
     color: var(--color-muted);
     font-family: var(--font-body);
     font-size: var(--type-caption);
-    font-weight: 700;
-    letter-spacing: .14em;
+    font-weight: var(--weight-bold);
+    letter-spacing: var(--tracking-caps);
     text-transform: uppercase;
     cursor: pointer;
   }
   .trigger:hover { color: var(--color-ink); }
-  .trigger :global(.chevron) { transition: transform .15s ease; }
-  .trigger[data-state="open"] :global(.chevron) { transform: rotate(90deg); }
-  .trigger:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+  .chevron { display: grid; transition: transform var(--duration-fast) var(--ease); }
+  .trigger[data-state="open"] .chevron { transform: rotate(90deg); }
   .content[hidden] { display: none; }
-  @media (forced-colors: active) { .trigger:focus-visible { outline: 2px solid; } }
 </style>

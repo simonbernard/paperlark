@@ -1,0 +1,49 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "search_notice_planner_failed": "Das Modell konnte die Anfrage nicht lesen, daher wurden nur die einfachen Regeln angewendet.",
+  "search_notice_embedding_failed": "Die Suche nach Bedeutung ist gerade nicht verfügbar; die Ergebnisse stammen nur aus dem Text.",
+  "search_range_from": "ab {value}",
+  "search_range_until": "bis {value}",
+  "search_filter_type": "Typ: {types}",
+  "search_filter_tag": "Tag: {tag}",
+  "search_filter_in": "In: {path}",
+  "search_filter_folder": "Ordner",
+  "search_filter_photos_only": "Nur Fotos",
+  "search_filter_documents_only": "Nur Dokumente",
+  "search_filter_date": "Datum: {range}",
+  "search_sort_newest": "Neueste zuerst",
+  "search_sort_oldest": "Älteste zuerst",
+  "search_hint_photos": "Beschreib, was auf dem Foto ist, einen Ort oder eine Zeit, z. B. „Strand im Sommer 2023“.",
+  "search_hint_documents": "Gib ein, was du suchst: Wörter, einen Partner, eine Rechnungsnummer oder eine Frage wie „Telekom-Rechnungen vom letzten Jahr über 50 €“.",
+  "search_searching": "Wird gesucht …",
+  "search_searching_label": "Wird gesucht",
+  "search_plan_label": "Wie Paperlark deine Anfrage verstanden hat",
+  "search_understood_as": "Verstanden als",
+  "search_searching_for": "Suche nach",
+  "search_your_search": "Deine Suche",
+  "search_remove": "{label} entfernen",
+  "search_everything": "alles",
+  "search_reading_query": "Deine Anfrage wird gelesen …",
+  "search_narrow_label": "Ergebnisse eingrenzen",
+  "search_narrow_down": "Eingrenzen",
+  "search_nothing_found": "Nichts gefunden.",
+  "search_nothing_found_in": "In {place} nichts gefunden.",
+  "search_widen": "Entferne oben eine Bedingung, um die Suche zu erweitern.",
+  "search_everywhere": "Überall suchen",
+  "search_results": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} Ergebnis",
+        "countPlural=other": "{count} Ergebnisse"
+      }
+    }
+  ],
+  "search_loading_more": "Weitere Ergebnisse werden geladen"
+}

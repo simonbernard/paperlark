@@ -1,8 +1,6 @@
 <script lang="ts">
-  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Picker from "./Picker.svelte";
-
-  type Option = { value: string; label: string };
+  import type { Option } from "./types";
 
   type Props = {
     label: string;
@@ -18,18 +16,14 @@
 </script>
 
 <div class="field">
-  <span class="label" id={`${id}-label`}>{label}</span>
+  <span class="pl-field-label" id={`${id}-label`}>{label}</span>
   <Picker {label} {options} variant="field" labelledby={`${id}-label ${id}-value`} onPick={(picked) => (value = picked)}>
     {#snippet trigger()}
-      <span class={["value", { placeholder: !selected }]} id={`${id}-value`}>{selected || placeholder}</span>
-      <ChevronDown size={18} aria-hidden="true" />
+      <span class={["pl-field-value", { "pl-field-placeholder": !selected }]} id={`${id}-value`}>{selected || placeholder}</span>
     {/snippet}
   </Picker>
 </div>
 
 <style>
   .field { display: grid; gap: .5rem; }
-  .label { font-size: var(--type-small); font-weight: 650; }
-  .value { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .placeholder { color: var(--color-placeholder); }
 </style>

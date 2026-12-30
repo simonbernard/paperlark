@@ -1,6 +1,15 @@
+import { m } from "../../paraglide/messages";
 import { request, send } from "../api";
 
-type Session = { id: string; current: boolean };
+/** A signed-in browser or sync client. */
+export type Session = {
+  id: string;
+  label: string;
+  kind: "browser" | "device";
+  created_at: string;
+  last_used_at: string | null;
+  current: boolean;
+};
 
 /** Ends this browser's session; other devices stay signed in. */
 export async function signOut(): Promise<void> {
@@ -15,12 +24,12 @@ export function browserLabel(agent = navigator.userAgent): string {
     : /Firefox\//.test(agent) ? "Firefox"
     : /Chrome\//.test(agent) ? "Chrome"
     : /Safari\//.test(agent) ? "Safari"
-    : "Browser";
+    : m.auth_browser();
   const system = /iPhone|iPad/.test(agent) ? "iOS"
     : /Android/.test(agent) ? "Android"
     : /Mac OS X/.test(agent) ? "macOS"
     : /Windows/.test(agent) ? "Windows"
     : /Linux/.test(agent) ? "Linux"
     : "";
-  return system ? `${browser} on ${system}` : browser;
+  return system ? m.auth_browser_on_system({ browser, system }) : browser;
 }

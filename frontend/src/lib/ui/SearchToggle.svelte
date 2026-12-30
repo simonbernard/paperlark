@@ -1,6 +1,7 @@
 <script lang="ts">
   import Search from "@lucide/svelte/icons/search";
   import { tick } from "svelte";
+  import IconButton from "./IconButton.svelte";
   import SearchField from "./SearchField.svelte";
 
   type Props = {
@@ -15,12 +16,12 @@
 
   let { value = $bindable(""), label, placeholder, onSearch, onClear }: Props = $props();
   let open = $state(false);
+  let button = $state<HTMLButtonElement | null>(null);
 
   // A search in progress, e.g. from the URL, keeps the field open.
   $effect(() => {
     if (value.trim()) open = true;
   });
-  let button = $state<HTMLButtonElement>();
 
   async function close() {
     open = false;
@@ -49,27 +50,9 @@
     <SearchField bind:value {label} {placeholder} {onSearch} compact focusOnMount onkeydown={keydown} onfocusout={focusout} onClear={() => { void close(); onClear?.(); }} />
   </div>
 {:else}
-  <button bind:this={button} class="toggle" aria-label={label} title={label} onclick={() => (open = true)}>
-    <Search size={18} aria-hidden="true" />
-  </button>
+  <IconButton bind:ref={button} {label} onclick={() => (open = true)}><Search size={18} aria-hidden="true" /></IconButton>
 {/if}
 
 <style>
   .field { width: min(22rem, 100%); }
-  .toggle {
-    width: 2.5rem;
-    height: 2.5rem;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--color-muted);
-    cursor: pointer;
-    transition: background .15s ease, box-shadow .15s ease;
-  }
-  .toggle:hover { background: var(--color-surface); box-shadow: var(--shadow-sm); color: var(--color-ink); }
-  .toggle:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  @media (forced-colors: active) { .toggle:focus-visible { outline: 2px solid; } }
 </style>

@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { message, send } from "../api";
   import Button from "../ui/Button.svelte";
+  import Form from "../ui/Form.svelte";
   import TextField from "../ui/TextField.svelte";
   import AuthLayout from "./AuthLayout.svelte";
   import { browserLabel } from "./session";
@@ -14,38 +15,17 @@
   let error = $state("");
   let fieldErrors = $state<{ email?: string; password?: string }>({});
   let signingIn = $state(false);
-  let form: HTMLFormElement;
 
-  function validate() {
-    return {
-      email: emailError(email),
-      password: password ? undefined : "Enter your password.",
-    };
-  }
-
-  function failure(caught: unknown): string {
-    const text = message(caught);
-    if (text.startsWith("HTTP 401")) {
-      return "Email or password is incorrect. After five failed attempts, the account is locked for 15 minutes.";
-    }
-    return text;
-  }
-
-  async function signIn(event: SubmitEvent) {
-    event.preventDefault();
+  async function signIn() {
     error = "";
-    fieldErrors = validate();
-    if (fieldErrors.email || fieldErrors.password) {
-      await tick();
-      form.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
-      return;
-    }
+    fieldErrors = { email: emailError(email), password: password ? undefined : m.auth_login_password_missing() };
+    if (fieldErrors.email || fieldErrors.password) return;
     signingIn = true;
     try {
       const user = await send<{ email: string }>("/api/auth/login", "POST", { email, password, label: browserLabel() });
       onSignedIn(user.email);
     } catch (caught) {
-      error = failure(caught);
+      error = message(caught);
     } finally {
       password = "";
       signingIn = false;
@@ -53,21 +33,20 @@
   }
 </script>
 
-<AuthLayout eyebrow="YOUR ACCOUNT" title="Sign in to Paperlark." lead="Access your shared library." {error}>
-  <!-- novalidate: our own messages replace the browser's validation bubbles. -->
-  <form bind:this={form} onsubmit={signIn} novalidate>
+<AuthLayout eyebrow={m.auth_login_eyebrow()} title={m.auth_login_title()} lead={m.auth_login_lead()} {error}>
+  <Form onsubmit={signIn}>
     <TextField
-      label="Email" type="email" bind:value={email} required autocomplete="email" placeholder="you@example.com"
+      label={m.auth_email()} type="email" bind:value={email} required autocomplete="email" placeholder={m.auth_email_placeholder()}
       error={fieldErrors.email} oninput={() => (fieldErrors.email = undefined)}
     />
     <TextField
-      label="Password" type="password" bind:value={password} required autocomplete="current-password" placeholder="Your password"
+      label={m.auth_password()} type="password" bind:value={password} required autocomplete="current-password" placeholder={m.auth_login_password_placeholder()}
       error={fieldErrors.password} oninput={() => (fieldErrors.password = undefined)}
     />
     <Button type="submit" fullWidth disabled={signingIn}>
-      {signingIn ? "Signing in…" : "Sign in"}
+      {signingIn ? m.auth_login_submitting() : m.auth_login_submit()}
       {#snippet trailing()}→{/snippet}
     </Button>
-  </form>
-  <p class="help">Need an account? Ask someone who has one to invite you.</p>
+  </Form>
+  {#snippet help()}{m.auth_login_help()}{/snippet}
 </AuthLayout>

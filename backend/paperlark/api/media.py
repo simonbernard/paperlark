@@ -3,8 +3,9 @@
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 
+from paperlark.api.errors import ApiError
 from paperlark.api.access import connection, library_errors, require_authenticated
 from paperlark.api.paging import Limit, position, respond
 from paperlark.library import documents, folders
@@ -20,7 +21,7 @@ def photos(
     start = position(after)
     with library_errors("list photos"), connection(request) as database:
         if folder_id is not None and folders.get(database, folder_id).library != "photos":
-            raise HTTPException(status_code=422, detail="Not a photo folder")
+            raise ApiError(422, "not_a_photo_folder", "Not a photo folder")
         return respond(documents.media(database, start, limit, folder_id), limit)
 
 

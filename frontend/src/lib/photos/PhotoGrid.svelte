@@ -12,10 +12,13 @@
 <script lang="ts">
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import ImageIcon from "@lucide/svelte/icons/image";
-  import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Maximize from "@lucide/svelte/icons/maximize-2";
   import { tick } from "svelte";
+  import { m } from "../../paraglide/messages";
+  import { formatDate, formatMonth } from "../format";
+  import IconButton from "../ui/IconButton.svelte";
   import LoadMore from "../ui/LoadMore.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import { uploadStatus, type Upload } from "../uploads/uploads.svelte";
   import PhotoViewer from "./PhotoViewer.svelte";
 
@@ -74,14 +77,7 @@
   });
 
   function monthLabel(key: string): string {
-    if (key === "undated") return "Undated";
-    const [year, month] = key.split("-").map(Number);
-    return new Date(year, month - 1, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
-  }
-
-  function day(value: string | null): string {
-    if (!value) return "";
-    return new Date(value + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    return key === "undated" ? m.photos_grid_undated() : formatMonth(key);
   }
 
   function center(rect: DOMRect): number {
@@ -120,7 +116,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="gallery" bind:this={grid} onkeydown={step}>
   {#if pending.length}
-    <ul class="grid" aria-label="Being processed">
+    <ul class="grid" aria-label={m.photos_grid_processing()}>
       {#each pending as upload (upload.upload_id)}
         <li>
           <button
@@ -128,7 +124,7 @@
             title={`${upload.original_filename}: ${uploadStatus(upload)}`}
             onclick={() => onUpload?.(upload.upload_id)}
           >
-            {#if upload.state === "failed"}<CircleAlert size={22} aria-hidden="true" />{:else}<LoaderCircle class="spin" size={22} aria-hidden="true" />{/if}
+            {#if upload.state === "failed"}<CircleAlert size={22} aria-hidden="true" />{:else}<Spinner size={22} />{/if}
             <span class="upload-name">{upload.original_filename}</span>
           </button>
         </li>
@@ -137,7 +133,7 @@
   {/if}
 
   {#each groups as group (group.key)}
-    <section class="group" aria-label={group.label || "Photos"}>
+    <section class="group" aria-label={group.label || m.common_photos()}>
       {#if group.label}<h2 class="month">{group.label}</h2>{/if}
       <ul class="grid">
         {#each group.tiles as tile (tile.id)}
@@ -145,7 +141,7 @@
             <button
               class={["tile", { selected: tile.id === selected }]}
               data-photo={tile.id}
-              aria-label={`${tile.name}${tile.day ? `, ${day(tile.day)}` : ""}`}
+              aria-label={`${tile.name}${tile.day ? `, ${formatDate(tile.day)}` : ""}`}
               aria-current={tile.id === selected ? "true" : undefined}
               title={tile.name}
               onclick={() => onSelect(tile.id === selected ? null : tile.id)}
@@ -157,16 +153,18 @@
               {/if}
             </button>
             <!-- A sibling of the tile, since buttons can't nest; it sits in the tile's corner. -->
-            <button class="view" aria-label={`View ${tile.name} full screen`} title="Full screen" onclick={() => (viewing = tile.id)}>
-              <Maximize size={16} aria-hidden="true" />
-            </button>
+            <span class="view">
+              <IconButton label={m.photos_grid_view_full_screen({ name: tile.name })} tooltip={m.photos_grid_full_screen()} size="md" variant="overlay" onclick={() => (viewing = tile.id)}>
+                <Maximize size={16} aria-hidden="true" />
+              </IconButton>
+            </span>
           </li>
         {/each}
       </ul>
     </section>
   {/each}
 
-  {#if hasMore && onMore}<LoadMore {onMore} {loading} label="Loading more photos" />{/if}
+  {#if hasMore && onMore}<LoadMore {onMore} {loading} label={m.photos_grid_loading_more()} />{/if}
 </div>
 
 {#if viewing}
@@ -180,44 +178,19 @@
   .month {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: var(--z-sticky);
     margin: 0 -.5rem;
     padding: .5rem;
     background: color-mix(in srgb, var(--color-surface) 92%, transparent);
     backdrop-filter: blur(6px);
     font-size: var(--type-small);
-    font-weight: 700;
+    font-weight: var(--weight-bold);
   }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-    gap: .3rem;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .3rem; }
   .cell { position: relative; }
   /* Shown on hover and keyboard focus; touch screens without hover always show it. */
-  .view {
-    position: absolute;
-    top: .5rem;
-    right: .5rem;
-    width: 2rem;
-    height: 2rem;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: none;
-    border-radius: 999px;
-    background: #1c1917a6;
-    color: #fff;
-    opacity: 0;
-    cursor: pointer;
-    transition: opacity .15s ease, background .15s ease;
-  }
+  .view { position: absolute; top: .5rem; right: .5rem; display: grid; opacity: 0; transition: opacity var(--duration-fast) var(--ease); }
   .cell:hover .view, .cell:focus-within .view { opacity: 1; }
-  .view:hover { background: #1c1917e6; }
-  .view:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
   @media (hover: none) { .view { opacity: 1; } }
   .tile {
     position: relative;
@@ -228,14 +201,13 @@
     overflow: hidden;
     padding: 0;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     background: var(--color-background);
     color: var(--color-muted);
     cursor: pointer;
   }
-  .tile img { width: 100%; height: 100%; display: block; object-fit: cover; transition: filter .2s ease; }
+  .tile img { width: 100%; height: 100%; display: block; object-fit: cover; transition: filter var(--duration-medium) var(--ease); }
   .tile:hover img { filter: brightness(.92); }
-  .tile:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
   /* The open photo stands out by the accent glow, not a border. */
   .tile.selected { box-shadow: var(--shadow-focus); }
   .upload { align-content: center; gap: .4rem; padding: .5rem; font-family: var(--font-body); }
@@ -247,14 +219,6 @@
     white-space: nowrap;
   }
   .upload.failed { background: var(--color-error-soft); color: var(--color-error); }
-  .upload :global(.spin) { animation: spin 1.2s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) {
-    .upload :global(.spin) { animation: none; }
-    .tile img { transition: none; }
-  }
-  @media (forced-colors: active) {
-    .tile:focus-visible { outline: 2px solid; }
-    .tile.selected { outline: 3px solid Highlight; }
-  }
+  @media (prefers-reduced-motion: reduce) { .tile img { transition: none; } }
+  @media (forced-colors: active) { .tile.selected { outline: 3px solid Highlight; } }
 </style>

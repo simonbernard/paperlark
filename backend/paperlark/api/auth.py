@@ -4,9 +4,10 @@ import logging
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from paperlark.api.errors import ApiError
 from paperlark import accounts, auth
 from paperlark.api.access import (
     DATABASE_ERRORS, RequestHeader, account_errors, require_authenticated, tenant_pool,
@@ -33,9 +34,9 @@ def login(body: Login, request: Request, response: Response, _header: RequestHea
         )
     except DATABASE_ERRORS:
         logger.exception("Could not log in")
-        raise HTTPException(status_code=503, detail="Authentication database is unavailable") from None
+        raise ApiError(503, "database_unavailable", "Authentication database is unavailable") from None
     if result is None:
-        raise HTTPException(status_code=401, detail="Invalid credentials or account temporarily locked")
+        raise ApiError(401, "invalid_credentials", "Invalid credentials or account temporarily locked")
     token, principal = result
     response.headers["Cache-Control"] = "no-store"
     if body.kind == "browser":
@@ -67,6 +68,8 @@ class Setup(BaseModel):
     email: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=12, max_length=1024)
     label: str = Field(default="Browser", min_length=1, max_length=100, pattern=r".*\S.*")
+    # The library's language, and with it the interface's; the default language if left out.
+    language: Literal["de", "en"] | None = None
 
 
 class InvitationToken(BaseModel):
@@ -96,7 +99,7 @@ def set_up(body: Setup, request: Request, response: Response, _header: RequestHe
     with account_errors("set up Paperlark"):
         return _signed_in(response, accounts.set_up(
             request.app.state.pool, request.app.state.settings.data_dir,
-            body.name, body.email, body.password, body.label,
+            body.name, body.email, body.password, body.label, body.language,
         ))
 
 
@@ -149,7 +152,7 @@ def sessions(request: Request) -> list[dict]:
             ).fetchall()
     except DATABASE_ERRORS:
         logger.exception("Could not list sessions")
-        raise HTTPException(status_code=503, detail="Authentication database is unavailable") from None
+        raise ApiError(503, "database_unavailable", "Authentication database is unavailable") from None
 
 
 @router.delete("/sessions/{session_id}", dependencies=[Depends(require_authenticated)])
@@ -163,9 +166,9 @@ def revoke(session_id: UUID, request: Request, response: Response, _header: Requ
             ).fetchone()
     except DATABASE_ERRORS:
         logger.exception("Could not revoke session")
-        raise HTTPException(status_code=503, detail="Authentication database is unavailable") from None
+        raise ApiError(503, "database_unavailable", "Authentication database is unavailable") from None
     if deleted is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise ApiError(404, "session_not_found", "Session not found")
     if session_id == principal.session_id:
         response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
     return {"ok": True}

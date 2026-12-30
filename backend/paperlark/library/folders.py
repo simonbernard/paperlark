@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from psycopg import Connection
 
+from paperlark.core.errors import InvalidInput, UserError
 from paperlark.library import changes
 
 Row = dict[str, Any]
@@ -16,12 +17,12 @@ MAX_PATH = 1000
 INVALID_SEGMENT = re.compile(r"[/\\\x00-\x1f\x7f]")
 
 
-class FolderConflict(ValueError):
+class FolderConflict(UserError, ValueError):
     """A folder with this name already exists there, or the move would create a cycle."""
 
 
-class FolderNotFound(LookupError):
-    pass
+class FolderNotFound(UserError, LookupError):
+    code = "folder_not_found"
 
 
 @dataclass(frozen=True)
@@ -113,15 +114,15 @@ def create(
     """A new folder; a subfolder belongs to its parent's library, a top-level one to documents by default."""
     changes.lock(connection)
     if not valid_segment(name):
-        raise ValueError("Invalid folder name")
+        raise InvalidInput("Invalid folder name", "invalid_folder_name")
     if parent_id is not None:
         parent_library = get(connection, parent_id).library
         if library not in (None, parent_library):
-            raise ValueError("A subfolder belongs to its parent's library")
+            raise InvalidInput("A subfolder belongs to its parent's library", "folder_in_other_library")
         library = parent_library
     library = library or "documents"
     if child(connection, library, parent_id, name) is not None:
-        raise FolderConflict("A folder with this name already exists here")
+        raise FolderConflict("A folder with this name already exists here", "folder_name_taken")
     folder_id = uuid4()
     connection.execute(
         "INSERT INTO folders (id, library, parent_id, name, description) VALUES (%s, %s, %s, %s, %s)",
@@ -135,7 +136,7 @@ def ensure_path(connection: Connection[Row], path: str, library: str = "document
     """The folder at this path, creating missing ones (a proposed folder, a photo date folder)."""
     changes.lock(connection)
     if not valid_path(path):
-        raise ValueError("Invalid folder path")
+        raise InvalidInput("Invalid folder path", "invalid_folder_path")
     parent_id: UUID | None = None
     for name in path.split("/"):
         existing = child(connection, library, parent_id, name)
@@ -158,17 +159,17 @@ def update(
     new_parent = folder.parent_id if parent_id is UNSET else parent_id
     new_description = folder.description if description is UNSET else (description or None)
     if not valid_segment(new_name):
-        raise ValueError("Invalid folder name")
+        raise InvalidInput("Invalid folder name", "invalid_folder_name")
     if (new_name, new_parent, new_description) == (folder.name, folder.parent_id, folder.description):
         return folder
     if new_parent is not None:
         if get(connection, new_parent).library != folder.library:
-            raise ValueError("A folder stays in its library")
+            raise InvalidInput("A folder stays in its library", "folder_in_other_library")
         if new_parent in subtree(connection, folder_id):
-            raise FolderConflict("A folder cannot be moved into itself")
+            raise FolderConflict("A folder cannot be moved into itself", "folder_into_itself")
     existing = child(connection, folder.library, new_parent, new_name)
     if existing is not None and existing != folder_id:
-        raise FolderConflict("A folder with this name already exists here")
+        raise FolderConflict("A folder with this name already exists here", "folder_name_taken")
     connection.execute(
         """
         UPDATE folders SET name = %s, parent_id = %s, description = %s, updated_at = now()

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { message, request } from "./lib/api";
+  import { ApiError, message, request } from "./lib/api";
   import InvitePage from "./lib/auth/InvitePage.svelte";
   import LoginPage from "./lib/auth/LoginPage.svelte";
   import SetupPage from "./lib/auth/SetupPage.svelte";
+  import { loadLibraryLanguage } from "./lib/i18n.svelte";
   import AppShell from "./lib/shell/AppShell.svelte";
   import Alert from "./lib/ui/Alert.svelte";
 
@@ -16,9 +17,11 @@
     | { kind: "error"; message: string };
 
   let view = $state<View>({ kind: "loading" });
-  function signedIn() {
+  async function signedIn() {
     // An invitation link is used up; continue at the home page.
     if (window.location.pathname === "/invite") history.replaceState(null, "", "/");
+    // The interface speaks the library's language from the first screen on.
+    await loadLibraryLanguage();
     view = { kind: "shell" };
   }
 
@@ -34,9 +37,9 @@
         const setup = await request<{ required: boolean }>("/api/auth/setup");
         view = { kind: setup.required ? "setup" : "login" };
       } else if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: Cannot load session`);
+        throw new ApiError(response.status, "The session could not be loaded");
       } else {
-        signedIn();
+        await signedIn();
       }
     } catch (caught) {
       view = { kind: "error", message: message(caught) };

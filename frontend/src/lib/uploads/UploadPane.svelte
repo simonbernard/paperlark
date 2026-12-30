@@ -3,12 +3,17 @@
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import CircleDashed from "@lucide/svelte/icons/circle-dashed";
   import EyeOff from "@lucide/svelte/icons/eye-off";
-  import LoaderCircle from "@lucide/svelte/icons/loader-circle";
-  import { bytes, message, request } from "../api";
-  import { PHOTOS_ROOT_NAME, ROOT_NAME } from "../shell/navigation";
+  import { m } from "../../paraglide/messages";
+  import { message, request } from "../api";
+  import { errorText } from "../errors";
+  import { formatBytes, formatDateTime } from "../format";
+  import { photosRootName, rootName } from "../shell/navigation";
   import Alert from "../ui/Alert.svelte";
   import Button from "../ui/Button.svelte";
+  import Note from "../ui/Note.svelte";
   import Pane from "../ui/Pane.svelte";
+  import Section from "../ui/Section.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import { stepLabel, uploads, uploadStatus, type Upload, type UploadStep } from "./uploads.svelte";
 
   type Props = {
@@ -52,10 +57,10 @@
 
   const destination = $derived.by(() => {
     if (!upload) return "";
-    if (upload.inbox) return "Inbox, where Paperlark names and files it";
-    const root = upload.library === "photos" ? PHOTOS_ROOT_NAME : ROOT_NAME;
+    if (upload.inbox) return m.uploads_pane_destination_inbox();
+    const root = upload.library === "photos" ? photosRootName() : rootName();
     if (upload.folder_path) return [root, ...upload.folder_path.split("/")].join(" / ");
-    return upload.library === "photos" ? "The folder of the month it was taken" : `${root}, in no folder`;
+    return upload.library === "photos" ? m.uploads_pane_destination_month() : m.uploads_pane_destination_root({ root });
   });
   // The step running now: the first one not done yet, while the upload is processed.
   const running = $derived(
@@ -67,6 +72,13 @@
     if (step.status === "failed") return "failed";
     return step.step === running ? "running" : "waiting";
   }
+
+  const STATE_LABELS = {
+    done: m.uploads_pane_step_done,
+    running: m.uploads_pane_step_running,
+    failed: m.uploads_pane_step_failed,
+    waiting: m.uploads_pane_step_waiting,
+  };
 
   let dismissing = $state(false);
 
@@ -82,13 +94,9 @@
       dismissing = false;
     }
   }
-
-  function time(value: string): string {
-    return new Date(value).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  }
 </script>
 
-<Pane title={upload?.original_filename ?? "Loading…"} label="Upload" {onClose}>
+<Pane title={upload?.original_filename ?? m.common_loading()} label={m.uploads_pane_label()} {onClose}>
   {#if error}<Alert>{error}</Alert>{/if}
 
   {#if upload}
@@ -97,61 +105,45 @@
     {#if upload.state === "failed"}
       <!-- The file is not in the archive; it stays listed until the user has seen that. -->
       <div class="actions">
-        <Button variant="secondary" disabled={dismissing} onclick={dismiss}>
-          <span class="with-icon"><EyeOff size={16} aria-hidden="true" /> Dismiss</span>
-        </Button>
+        <Button variant="secondary" icon={EyeOff} disabled={dismissing} onclick={dismiss}>{m.common_dismiss()}</Button>
       </div>
     {/if}
 
-    <section class="section">
-      <h3 class="heading">Goes to</h3>
+    <Section heading={m.uploads_pane_goes_to()}>
       <p class="value">{destination}</p>
-    </section>
+    </Section>
 
-    <section class="section">
-      <h3 class="heading">Steps</h3>
+    <Section heading={m.uploads_pane_steps()}>
       <ol class="steps">
         {#each upload.steps as step (step.step)}
           <li class={["step", stepState(step)]}>
             <span class="icon">
               {#if stepState(step) === "done"}<CircleCheck size={18} aria-hidden="true" />
-              {:else if stepState(step) === "running"}<LoaderCircle class="spin" size={18} aria-hidden="true" />
+              {:else if stepState(step) === "running"}<Spinner />
               {:else if stepState(step) === "failed"}<CircleAlert size={18} aria-hidden="true" />
               {:else}<CircleDashed size={18} aria-hidden="true" />{/if}
             </span>
             <span class="text">
-              <span class="label">{stepLabel(step.step)}<span class="sr-only"> ({stepState(step)})</span></span>
-              {#if stepState(step) === "failed" && step.message}<span class="reason">{step.message}</span>{/if}
+              <span class="label">{stepLabel(step.step)}<span class="sr-only"> ({STATE_LABELS[stepState(step)]()})</span></span>
+              {#if stepState(step) === "failed"}<span class="reason">{errorText(step.error_code)}</span>{/if}
             </span>
           </li>
         {/each}
       </ol>
-    </section>
+    </Section>
 
-    <section class="section">
-      <h3 class="heading">File</h3>
-      <p class="value muted">{bytes(upload.size_bytes)} · uploaded {time(upload.created_at)}</p>
-    </section>
+    <Section heading={m.uploads_pane_file()}>
+      <Note>{m.uploads_pane_file_details({ size: formatBytes(upload.size_bytes), date: formatDateTime(upload.created_at, false) })}</Note>
+    </Section>
   {/if}
 </Pane>
 
 <style>
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-  .with-icon { display: inline-flex; align-items: center; gap: .5rem; }
   .summary { margin: 0; padding: .75rem .9rem; border-radius: var(--radius-sm); background: var(--color-background); font-size: var(--type-small); }
   .summary.failed { background: var(--color-error-soft); color: var(--color-error); }
-  .section { display: grid; gap: .5rem; }
-  .heading {
-    margin: 0;
-    color: var(--color-muted);
-    font-size: var(--type-caption);
-    font-weight: 700;
-    letter-spacing: .14em;
-    text-transform: uppercase;
-  }
   .value { margin: 0; font-size: var(--type-small); }
-  .muted { color: var(--color-muted); }
-  .steps { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }
+  .steps { display: grid; gap: .55rem; }
   .step { display: flex; align-items: flex-start; gap: .65rem; font-size: var(--type-small); }
   .icon { display: grid; flex: none; color: var(--color-line-strong); }
   .done .icon { color: var(--color-accent); }
@@ -160,7 +152,4 @@
   .waiting .label { color: var(--color-muted); }
   .text { display: grid; gap: .15rem; }
   .reason { font-size: var(--type-caption); line-height: 1.4; }
-  .icon :global(.spin) { animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .icon :global(.spin) { animation: none; } }
 </style>

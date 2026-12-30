@@ -1,0 +1,173 @@
+/* Controls shared by the components in lib/ui. Bits UI renders these elements itself, so
+   scoped component styles cannot reach them; the pl- prefix keeps the global rules to the
+   components that set these classes. Feature components use the components, not the classes. */
+
+/* Button */
+.pl-button {
+  min-height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  padding: 0 .9rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-on-accent);
+  font-family: var(--font-body);
+  font-size: var(--type-small);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+  cursor: pointer;
+}
+.pl-button-label { display: inline-flex; align-items: center; gap: .45rem; }
+.pl-button-secondary { background: var(--color-surface); color: var(--color-ink); }
+.pl-button-danger { background: var(--color-error); }
+.pl-button-trailing { justify-content: space-between; }
+.pl-button-full { width: 100%; }
+.pl-button-icon { font-size: var(--type-body); font-weight: var(--weight-regular); }
+/* Hover lifts every variant without changing its colour; secondary text picks up the accent. */
+.pl-button:not(:disabled, [aria-disabled="true"]):is(:hover, [data-state="open"]) { box-shadow: var(--shadow-md); }
+.pl-button-secondary:not(:disabled, [aria-disabled="true"]):is(:hover, [data-state="open"]) { color: var(--color-accent); }
+.pl-button:is(:disabled, [aria-disabled="true"]) { opacity: .7; cursor: default; }
+.pl-button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; box-shadow: var(--shadow-sm); }
+/* A button that reads as a link inside text. */
+.pl-button.pl-button-link {
+  min-height: 0;
+  display: inline;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  box-shadow: none;
+  color: var(--color-accent);
+  font-size: inherit;
+}
+.pl-button-link .pl-button-label { display: inline; }
+.pl-button-link:not(:disabled):hover { box-shadow: none; text-decoration: underline; }
+.pl-button-link:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+/* Icon button */
+.pl-icon-button {
+  width: var(--pl-icon-button-size, var(--control-lg));
+  height: var(--pl-icon-button-size, var(--control-lg));
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease), transform var(--duration-fast) var(--ease);
+}
+.pl-icon-button-xs { --pl-icon-button-size: var(--control-xs); }
+.pl-icon-button-sm { --pl-icon-button-size: var(--control-sm); }
+.pl-icon-button-md { --pl-icon-button-size: var(--control-md); }
+.pl-icon-button-xl { --pl-icon-button-size: var(--control-xl); }
+/* Ghost: quiet, inside panes and dialogs; a soft background on hover. */
+.pl-icon-button-ghost:not(:disabled):hover { background: var(--color-background); color: var(--color-ink); }
+/* Raised: round, in toolbars; it lifts on hover or while what it opens is open. */
+.pl-icon-button-raised { border-radius: var(--radius-full); }
+.pl-icon-button-raised:not(:disabled):is(:hover, [aria-pressed="true"]) {
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-ink);
+}
+.pl-icon-button-raised[aria-pressed="true"] { color: var(--color-accent); }
+/* Floating: round and always raised, e.g. over content that fills the screen. */
+.pl-icon-button-floating { border-radius: var(--radius-full); background: var(--color-surface); box-shadow: var(--shadow-sm); color: var(--color-ink); }
+.pl-icon-button-floating:not(:disabled):hover { box-shadow: var(--shadow-md); }
+/* Overlay: on top of a photo, dark and translucent. */
+.pl-icon-button-overlay { border-radius: var(--radius-full); background: var(--color-overlay); color: var(--color-on-overlay); }
+.pl-icon-button-overlay:not(:disabled):hover { background: var(--color-overlay-strong); }
+/* Inherit: takes the colour of the text around it, e.g. inside a chip. */
+.pl-icon-button-inherit { border-radius: var(--radius-full); color: inherit; }
+.pl-icon-button-inherit:not(:disabled):hover { background: var(--color-surface); }
+.pl-icon-button-accent { color: var(--color-accent); }
+.pl-icon-button:disabled { opacity: .5; cursor: default; }
+
+/* Form fields: inputs, text areas, and the triggers of selects look alike. */
+.pl-field {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: .8rem .95rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-size: var(--type-body);
+  text-align: left;
+  transition: box-shadow var(--duration-fast) var(--ease);
+}
+.pl-field::placeholder { color: var(--color-placeholder); }
+.pl-field:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.pl-field:is(:disabled, [data-disabled]) { background: var(--color-surface-muted); box-shadow: none; color: var(--color-muted); cursor: default; }
+.pl-field[readonly] { background: var(--color-background); box-shadow: none; color: var(--color-muted); }
+.pl-field[readonly]:focus-visible { box-shadow: var(--shadow-focus); }
+.pl-field[aria-invalid="true"] { background: var(--color-error-soft); }
+.pl-field-label { font-size: var(--type-small); font-weight: var(--weight-semibold); }
+.pl-field-hint { margin: 0; color: var(--color-muted); font-size: var(--type-small); line-height: 1.5; }
+/* A select's trigger: the value, then a chevron at the end. */
+.pl-field-trigger { display: flex; align-items: center; gap: .75rem; padding-block: 0; cursor: pointer; }
+.pl-field-value { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-field-placeholder { color: var(--color-placeholder); }
+
+/* Floating lists: select options, pickers, menus. */
+.pl-popover-layer { z-index: var(--z-popover); }
+.pl-popover {
+  padding: .4rem;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+  font-family: var(--font-body);
+}
+.pl-option {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .6rem .75rem;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  font-size: var(--type-small);
+  cursor: pointer;
+  outline: none;
+}
+.pl-option:is([data-highlighted], [data-selected]) { background: var(--color-accent-soft); color: var(--color-on-accent-soft); }
+
+/* Navigation rows: the rail's entries and its library switch. */
+.pl-nav-row {
+  min-width: 0;
+  min-height: var(--nav-row-height);
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: 0 .7rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-size: var(--type-small);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease);
+}
+.pl-nav-row:hover { background: var(--color-surface); box-shadow: var(--shadow-sm); }
+.pl-nav-row:is([aria-current="page"], [data-state="on"]) {
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-accent);
+  font-weight: var(--weight-semibold);
+}
+.pl-nav-row-compact { width: var(--nav-row-height); flex: none; justify-content: center; padding: 0; }
+
+@media (forced-colors: active) {
+  .pl-option:is([data-highlighted], [data-selected]) { outline: 2px solid; }
+  .pl-nav-row:is([aria-current="page"], [data-state="on"]) { text-decoration: underline; }
+}

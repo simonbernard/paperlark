@@ -1,26 +1,37 @@
 <script lang="ts">
   import { Command, Popover } from "bits-ui";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Search from "@lucide/svelte/icons/search";
   import type { Snippet } from "svelte";
-
-  type Option = { value: string; label: string };
+  import { m } from "../../paraglide/messages";
+  import { locale } from "../i18n.svelte";
+  import Button from "./Button.svelte";
+  import type { IconComponent, Option } from "./types";
 
   type Props = {
     /** Names the list and its search field for assistive technology. */
     label: string;
-    /** Shown in the trigger. */
-    trigger: Snippet;
     options: Option[];
     onPick: (value: string) => void;
-    /** "button" looks like a secondary Button; "field" like a form input. */
+    /** "button": a secondary Button showing `text` and `icon`; "field": a form field showing `trigger`. */
     variant?: "button" | "field";
+    /** The button's text. */
+    text?: string;
+    icon?: IconComponent;
+    /** The field's content, e.g. the chosen value. */
+    trigger?: Snippet;
     placeholder?: string;
     disabled?: boolean;
     /** Labels the trigger, e.g. by the visible label of a form field. */
     labelledby?: string;
   };
 
-  let { label, trigger, options, onPick, variant = "button", placeholder = "Search…", disabled = false, labelledby }: Props = $props();
+  let {
+    label, options, onPick, variant = "button", text = label, icon, trigger, placeholder, disabled = false, labelledby,
+  }: Props = $props();
+
+  // German capitalizes nouns, so only English lowercases the label within a sentence.
+  const inSentence = $derived(locale() === "de" ? label : label.toLowerCase());
 
   let open = $state(false);
   let search = $state("");
@@ -36,17 +47,23 @@
      Unlike a menu, typing goes to the search field. -->
 <Popover.Root bind:open onOpenChange={(next) => { if (next) search = ""; }}>
   <Popover.Trigger {disabled} aria-labelledby={labelledby}>
-    {#snippet child({ props })}<button {...props} type="button" class={variant === "button" ? "pl-button pl-button-secondary" : "trigger field"}>{@render trigger()}</button>{/snippet}
+    {#snippet child({ props })}
+      {#if variant === "button"}
+        <Button {...props} variant="secondary" {icon}>{text}<ChevronDown size={14} aria-hidden="true" /></Button>
+      {:else}
+        <button {...props} type="button" class="pl-field pl-field-trigger">{@render trigger?.()}<ChevronDown size={18} aria-hidden="true" /></button>
+      {/if}
+    {/snippet}
   </Popover.Trigger>
   <Popover.Portal>
     <Popover.Content side="bottom" align="start" sideOffset={8}>
       {#snippet child({ wrapperProps, props })}
-        <div {...wrapperProps} class="wrapper">
-          <div {...props} class="content">
+        <div {...wrapperProps} class="pl-popover-layer">
+          <div {...props} class="pl-popover content">
             <Command.Root label={label}>
               <div class="search">
                 <Search size={16} aria-hidden="true" />
-                <Command.Input bind:value={search} {placeholder} aria-label={`Search ${label.toLowerCase()}`}>
+                <Command.Input bind:value={search} placeholder={placeholder ?? m.ui_picker_placeholder()} aria-label={m.ui_picker_search({ label: inSentence })}>
                   {#snippet child({ props })}<input {...props} bind:value={search} class="input" />{/snippet}
                 </Command.Input>
               </div>
@@ -55,11 +72,11 @@
                   <div {...props} class="list">
                     <Command.Viewport>
                       <Command.Empty>
-                        {#snippet child({ props })}<p {...props} class="empty">Nothing found</p>{/snippet}
+                        {#snippet child({ props })}<p {...props} class="empty">{m.ui_picker_empty()}</p>{/snippet}
                       </Command.Empty>
                       {#each options as option (option.value)}
                         <Command.Item value={option.label} onSelect={() => pick(option.value)}>
-                          {#snippet child({ props })}<div {...props} class="item">{option.label}</div>{/snippet}
+                          {#snippet child({ props })}<div {...props} class="pl-option">{option.label}</div>{/snippet}
                         </Command.Item>
                       {/each}
                     </Command.Viewport>
@@ -75,38 +92,7 @@
 </Popover.Root>
 
 <style>
-  .trigger {
-    display: inline-flex;
-    align-items: center;
-    border: none;
-    color: var(--color-ink);
-    font-family: var(--font-body);
-    cursor: pointer;
-    transition: box-shadow .15s ease;
-  }
-  .trigger:disabled { opacity: .7; cursor: default; }
-  .trigger:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  .field {
-    width: 100%;
-    min-height: var(--control-height);
-    gap: .75rem;
-    padding: 0 .95rem;
-    border-radius: var(--radius-sm);
-    background: var(--color-surface);
-    box-shadow: var(--shadow-sm);
-    font-size: var(--type-body);
-    text-align: left;
-  }
-  .wrapper { z-index: 70; }
-  .content {
-    width: max(20rem, var(--bits-popover-anchor-width));
-    max-width: calc(100vw - 2rem);
-    padding: .4rem;
-    border-radius: var(--radius-md);
-    background: var(--color-surface);
-    box-shadow: var(--shadow-lg);
-    font-family: var(--font-body);
-  }
+  .content { width: max(20rem, var(--bits-popover-anchor-width)); max-width: calc(100vw - 2rem); }
   .search {
     display: flex;
     align-items: center;
@@ -117,31 +103,20 @@
     background: var(--color-background);
     color: var(--color-muted);
   }
+  .search:focus-within { box-shadow: var(--shadow-focus); }
   .input {
     min-width: 0;
+    height: var(--control-lg);
     flex: 1;
-    height: 2.5rem;
     border: none;
     background: transparent;
     color: var(--color-ink);
     font: inherit;
     font-size: var(--type-small);
-    outline: none;
   }
+  .input:focus-visible { outline: none; box-shadow: none; }
   .input::placeholder { color: var(--color-placeholder); }
-  .search:focus-within { box-shadow: var(--shadow-focus); }
   .list { max-height: min(18rem, calc(var(--bits-popover-content-available-height, 22rem) - 4rem)); overflow-y: auto; }
   .empty { margin: 0; padding: .75rem; color: var(--color-muted); font-size: var(--type-small); }
-  .item {
-    padding: .6rem .75rem;
-    border-radius: var(--radius-sm);
-    color: var(--color-ink);
-    font-size: var(--type-small);
-    cursor: pointer;
-    outline: none;
-  }
-  .item[data-selected] { background: var(--color-accent-soft); color: var(--color-accent-hover); }
-  @media (forced-colors: active) {
-    .trigger:focus-visible, .search:focus-within, .item[data-selected] { outline: 2px solid; }
-  }
+  @media (forced-colors: active) { .search:focus-within { outline: 2px solid; } }
 </style>

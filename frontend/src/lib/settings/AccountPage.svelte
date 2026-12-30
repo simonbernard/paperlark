@@ -2,28 +2,19 @@
   import Monitor from "@lucide/svelte/icons/monitor";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import { onMount } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { message, request, send } from "../api";
-  import { signOut } from "../auth/session";
+  import { signOut, type Session } from "../auth/session";
+  import { formatDateTime } from "../format";
   import Alert from "../ui/Alert.svelte";
   import Button from "../ui/Button.svelte";
+  import ItemRow from "../ui/ItemRow.svelte";
+  import List from "../ui/List.svelte";
+  import Section from "../ui/Section.svelte";
   import PasswordSection from "./PasswordSection.svelte";
   import SettingsLayout from "./SettingsLayout.svelte";
-  import SettingsSection from "./SettingsSection.svelte";
 
-  type Session = {
-    id: string;
-    label: string;
-    kind: "browser" | "device";
-    created_at: string;
-    last_used_at: string | null;
-    current: boolean;
-  };
-
-  type Props = {
-    onSignedOut: () => void;
-  };
-
-  let { onSignedOut }: Props = $props();
+  let { onSignedOut }: { onSignedOut: () => void } = $props();
 
   let email = $state("");
   let sessions = $state<Session[]>([]);
@@ -47,8 +38,13 @@
   async function end(session: Session) {
     ending = session.id;
     try {
-      await send(`/api/auth/sessions/${session.id}`, "DELETE");
-      await loadSessions();
+      if (session.current) {
+        await signOut();
+        onSignedOut();
+      } else {
+        await send(`/api/auth/sessions/${session.id}`, "DELETE");
+        await loadSessions();
+      }
     } catch (caught) {
       sessionsError = message(caught);
     } finally {
@@ -56,74 +52,35 @@
     }
   }
 
-  async function handleSignOut() {
-    try {
-      await signOut();
-      onSignedOut();
-    } catch (caught) {
-      sessionsError = message(caught);
-    }
-  }
-
-  function when(value: string | null): string {
-    if (!value) return "never";
-    return new Date(value).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  function describe(session: Session): string {
+    const used = session.last_used_at ? formatDateTime(session.last_used_at) : m.settings_account_session_never();
+    const created = formatDateTime(session.created_at);
+    return session.kind === "device"
+      ? m.settings_account_session_device_meta({ created, used })
+      : m.settings_account_session_meta({ created, used });
   }
 </script>
 
-<SettingsLayout title="Account">
-  <SettingsSection heading="Sign-in">
+<SettingsLayout title={m.settings_account_title()}>
+  <Section heading={m.settings_account_sign_in()} level={2} spacing="loose">
     <PasswordSection {email} onChanged={loadSessions} />
-  </SettingsSection>
+  </Section>
 
-  <SettingsSection heading="Signed-in devices">
+  <Section heading={m.settings_account_devices()} level={2} spacing="loose">
     {#if sessionsError}<Alert>{sessionsError}</Alert>{/if}
-    <ul class="sessions">
+    <List gap="md">
       {#each sessions as session (session.id)}
-        <li class="session">
-          <span class="icon">
-            {#if session.kind === "device"}<RefreshCw size={18} aria-hidden="true" />{:else}<Monitor size={18} aria-hidden="true" />{/if}
-          </span>
-          <span class="text">
-            <span class="label">
-              {session.label}
-              {#if session.current}<span class="current">This browser</span>{/if}
-            </span>
-            <span class="meta">
-              {session.kind === "device" ? "Sync client · " : ""}signed in {when(session.created_at)} · last used {when(session.last_used_at)}
-            </span>
-          </span>
-          <Button
-            variant="secondary"
-            disabled={ending === session.id}
-            onclick={() => (session.current ? handleSignOut() : end(session))}
-          >Sign out</Button>
-        </li>
+        <ItemRow
+          label={session.label}
+          badge={session.current ? m.settings_account_this_browser() : undefined}
+          meta={describe(session)}
+          icon={session.kind === "device" ? RefreshCw : Monitor}
+        >
+          {#snippet actions()}
+            <Button variant="secondary" disabled={ending === session.id} onclick={() => end(session)}>{m.settings_account_sign_out()}</Button>
+          {/snippet}
+        </ItemRow>
       {/each}
-    </ul>
-  </SettingsSection>
+    </List>
+  </Section>
 </SettingsLayout>
-
-<style>
-  .sessions { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
-  .session {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: .75rem 1rem;
-    border-radius: var(--radius-sm);
-    background: var(--color-background);
-  }
-  .icon { display: grid; flex: none; place-items: center; color: var(--color-muted); }
-  .text { display: grid; flex: 1; gap: .15rem; min-width: 0; }
-  .label { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-weight: 600; }
-  .current {
-    padding: .1rem .5rem;
-    border-radius: 999px;
-    background: var(--color-accent-soft);
-    color: var(--color-accent-hover);
-    font-size: var(--type-small);
-    font-weight: 600;
-  }
-  .meta { color: var(--color-muted); font-size: var(--type-small); }
-</style>

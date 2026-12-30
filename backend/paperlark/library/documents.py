@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 
 from psycopg import Connection
 
+from paperlark.core.errors import InvalidInput, UserError
 from paperlark.library import changes, folders
 
 Row = dict[str, Any]
@@ -31,12 +32,14 @@ ACTIVE = "m.kind <> 'rejected' AND NOT m.trashed"
 PHOTO_PATH = re.compile(r"(\d{4})/(\d{4})-(\d{2})")
 
 
-class DocumentNotFound(LookupError):
-    pass
+class DocumentNotFound(UserError, LookupError):
+    code = "document_not_found"
 
 
-class RevisionConflict(Exception):
+class RevisionConflict(UserError):
     """The document changed since the client read the revision it expects."""
+
+    code = "revision_conflict"
 
 
 @dataclass(frozen=True)
@@ -192,7 +195,7 @@ def create(
     """
     changes.lock(connection)
     if not valid_name(filename):
-        raise ValueError("Invalid file name")
+        raise InvalidInput("Invalid file name", "invalid_file_name")
     document_id = uuid4()
     connection.execute(
         """
@@ -223,7 +226,7 @@ def add_membership(
     document = get(connection, document_id)
     folder = connection.execute("SELECT library FROM folders WHERE id = %s", (folder_id,)).fetchone()
     if folder is None or folder["library"] != document.library:
-        raise ValueError("The folder belongs to the other library")
+        raise InvalidInput("The folder belongs to the other library", "folder_in_other_library")
     if document.library == "photos":
         if kind != "manual":
             raise ValueError("Only the user puts photos into folders")
@@ -296,7 +299,7 @@ def reject(
     changes.lock(connection)
     document = get(connection, document_id)
     if document.library == "photos":
-        raise ValueError("A photo is always in a folder; move it or delete it")
+        raise InvalidInput("A photo is always in a folder; move it or delete it", "photo_needs_folder")
     others = [item for item in active_folder_ids(connection, document_id) if item != folder_id]
     if not others and not keep and folder_id in active_folder_ids(connection, document_id):
         soft_delete(connection, document_id)
@@ -327,7 +330,7 @@ def rename(connection: Connection[Row], document_id: UUID, filename: str) -> Doc
     changes.lock(connection)
     filename = " ".join(filename.split())
     if not valid_name(filename):
-        raise ValueError("Invalid file name")
+        raise InvalidInput("Invalid file name", "invalid_file_name")
     document = get(connection, document_id)
     if filename == document.filename:
         return document
@@ -446,7 +449,7 @@ def put_in_folder(connection: Connection[Row], document_id: UUID, folder_id: UUI
     """
     changes.lock(connection)
     if folders.get(connection, folder_id).library != get(connection, document_id).library:
-        raise ValueError("The folder belongs to the other library")
+        raise InvalidInput("The folder belongs to the other library", "folder_in_other_library")
     if get(connection, document_id).library == "photos":
         redate(connection, document_id, folder_id)
     add_membership(connection, document_id, folder_id, "manual")
@@ -465,9 +468,9 @@ def change_library(
     changes.lock(connection)
     document = get(connection, document_id)
     if document.library == library:
-        raise ValueError("The document is already in this library")
+        raise InvalidInput("The document is already in this library", "already_in_library")
     if folder_id is not None and folders.get(connection, folder_id).library != library:
-        raise ValueError("The folder belongs to the other library")
+        raise InvalidInput("The folder belongs to the other library", "folder_in_other_library")
     leave_folders(connection, document_id)
     connection.execute("DELETE FROM suggestions WHERE document_id = %s", (document_id,))
     taken_on = None
@@ -567,11 +570,11 @@ class Order:
         if position is None:
             return "true", ()
         if len(position) != len(self.columns):
-            raise ValueError("Invalid cursor")
+            raise InvalidInput("Invalid cursor", "invalid_cursor")
         try:
             values = tuple(PARSE[kind](value) for (_, kind), value in zip(self.columns, position))
         except (TypeError, ValueError):
-            raise ValueError("Invalid cursor") from None
+            raise InvalidInput("Invalid cursor", "invalid_cursor") from None
         expressions = ", ".join(expression for expression, _ in self.columns)
         placeholders = ", ".join(f"%s::{kind}" for _, kind in self.columns)
         return f"({expressions}) {'<' if self.descending else '>'} ({placeholders})", values

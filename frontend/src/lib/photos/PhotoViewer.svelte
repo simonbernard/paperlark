@@ -2,10 +2,14 @@
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import ImageIcon from "@lucide/svelte/icons/image";
-  import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pause from "@lucide/svelte/icons/pause";
   import Play from "@lucide/svelte/icons/play";
   import X from "@lucide/svelte/icons/x";
+  import { MediaQuery } from "svelte/reactivity";
+  import { m } from "../../paraglide/messages";
+  import { formatDate } from "../format";
+  import IconButton from "../ui/IconButton.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import type { Tile } from "./PhotoGrid.svelte";
 
   type Props = {
@@ -25,16 +29,13 @@
   // How long each photo shows in the slideshow.
   const SLIDE_MS = 4000;
 
+  // On phones the photo takes the whole width, so the arrows sit on it, lifted.
+  const phone = new MediaQuery("max-width: 640px");
   let playing = $state(false);
-  let closeButton = $state<HTMLButtonElement>();
+  let closeButton = $state<HTMLButtonElement | null>(null);
   const index = $derived(items.findIndex((item) => item.id === id));
   const current = $derived(items[index]);
   const atEnd = $derived(index === items.length - 1);
-
-  function day(value: string | null): string {
-    if (!value) return "";
-    return new Date(value + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
-  }
 
   function step(by: number) {
     const next = items[index + by];
@@ -84,22 +85,22 @@
 
 <svelte:window onkeydown={keydown} />
 
-<div class="viewer" role="dialog" aria-modal="true" aria-label="Photo viewer">
+<div class="viewer" role="dialog" aria-modal="true" aria-label={m.photos_viewer_label()}>
   <div class="bar">
     <span class="caption">
       {#if current}
         <span class="name">{current.name}</span>
-        {#if current.day}<span class="meta">{day(current.day)}</span>{/if}
+        {#if current.day}<span class="meta">{formatDate(current.day, "long")}</span>{/if}
       {/if}
       <span class="meta">{index + 1} / {items.length}{hasMore ? "+" : ""}</span>
     </span>
     <div class="controls">
-      <button class="control" aria-label={playing ? "Pause slideshow" : "Play slideshow"} title={playing ? "Pause (Space)" : "Slideshow (Space)"} onclick={() => (playing = !playing)}>
+      <IconButton label={playing ? m.photos_viewer_pause() : m.photos_viewer_play()} tooltip={playing ? m.photos_viewer_pause_tooltip() : m.photos_viewer_play_tooltip()} onclick={() => (playing = !playing)}>
         {#if playing}<Pause size={20} aria-hidden="true" />{:else}<Play size={20} aria-hidden="true" />{/if}
-      </button>
-      <button bind:this={closeButton} class="control" aria-label="Close viewer" title="Close (Esc)" onclick={onClose}>
+      </IconButton>
+      <IconButton bind:ref={closeButton} label={m.photos_viewer_close()} tooltip={m.photos_viewer_close_tooltip()} onclick={onClose}>
         <X size={22} aria-hidden="true" />
-      </button>
+      </IconButton>
     </div>
   </div>
 
@@ -107,32 +108,36 @@
     {#if current?.preview}
       {#key current.id}<img src={`/api/documents/${current.id}/preview`} alt={current.name} />{/key}
     {:else if current}
-      <div class="empty"><ImageIcon size={48} aria-hidden="true" /><span>No preview yet</span></div>
+      <div class="empty"><ImageIcon size={48} aria-hidden="true" /><span>{m.photos_viewer_no_preview()}</span></div>
     {:else}
-      <LoaderCircle class="spin" size={28} aria-label="Loading" />
+      <Spinner size={28} label={m.photos_viewer_loading()} />
     {/if}
   </div>
 
-  <button class="nav previous" aria-label="Previous photo" title="Previous (←)" disabled={index <= 0} onclick={() => step(-1)}>
-    <ChevronLeft size={32} aria-hidden="true" />
-  </button>
-  <button class="nav next" aria-label="Next photo" title="Next (→)" disabled={atEnd} onclick={() => step(1)}>
-    {#if atEnd && hasMore}<LoaderCircle class="spin" size={28} aria-hidden="true" />{:else}<ChevronRight size={32} aria-hidden="true" />{/if}
-  </button>
+  <span class="nav previous">
+    <IconButton label={m.photos_viewer_previous()} tooltip={m.photos_viewer_previous_tooltip()} size="xl" variant={phone.current ? "floating" : "raised"} disabled={index <= 0} onclick={() => step(-1)}>
+      <ChevronLeft size={32} aria-hidden="true" />
+    </IconButton>
+  </span>
+  <span class="nav next">
+    <IconButton label={m.photos_viewer_next()} tooltip={m.photos_viewer_next_tooltip()} size="xl" variant={phone.current ? "floating" : "raised"} disabled={atEnd} onclick={() => step(1)}>
+      {#if atEnd && hasMore}<Spinner size={28} />{:else}<ChevronRight size={32} aria-hidden="true" />{/if}
+    </IconButton>
+  </span>
 </div>
 
 <style>
   .viewer {
     position: fixed;
     inset: 0;
-    z-index: 100;
+    z-index: var(--z-viewer);
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
     background: var(--color-background);
     color: var(--color-ink);
   }
   .bar {
-    z-index: 1;
+    z-index: var(--z-sticky);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -140,7 +145,7 @@
     padding: .75rem 1rem .75rem 1.5rem;
   }
   .caption { min-width: 0; display: flex; align-items: baseline; gap: .9rem; font-size: var(--type-small); }
-  .name { min-width: 0; overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+  .name { min-width: 0; overflow: hidden; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
   .meta { flex: none; color: var(--color-muted); font-variant-numeric: tabular-nums; }
   .controls { display: flex; gap: .25rem; }
   .stage { --side: 4.5rem; --bottom: 1.5rem; position: relative; min-height: 0; display: grid; place-items: center; }
@@ -154,37 +159,13 @@
     height: calc(100% - var(--bottom));
     display: block;
     object-fit: contain;
-    animation: appear .2s ease;
+    animation: appear var(--duration-medium) var(--ease);
   }
   .empty { display: grid; justify-items: center; gap: .5rem; color: var(--color-muted); }
-  .control, .nav {
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-  }
-  .control { width: 2.5rem; height: 2.5rem; }
-  .control:hover, .nav:hover:not(:disabled) { background: var(--color-surface); box-shadow: var(--shadow-sm); }
-  .nav { position: absolute; top: 50%; width: 3.25rem; height: 3.25rem; transform: translateY(-50%); }
-  .nav:disabled { opacity: .25; cursor: default; }
+  .nav { position: absolute; top: 50%; display: grid; transform: translateY(-50%); }
   .previous { left: .75rem; }
   .next { right: .75rem; }
-  .control:focus-visible, .nav:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  .viewer :global(.spin) { animation: spin 1.2s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes appear { from { opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) {
-    .viewer :global(.spin), .stage img { animation: none; }
-  }
-  @media (max-width: 640px) {
-    .stage { --side: 0rem; --bottom: 1rem; }
-    .nav { background: var(--color-surface); box-shadow: var(--shadow-sm); }
-  }
-  @media (forced-colors: active) {
-    .control:focus-visible, .nav:focus-visible { outline: 2px solid; }
-  }
+  @media (prefers-reduced-motion: reduce) { .stage img { animation: none; } }
+  @media (max-width: 640px) { .stage { --side: 0rem; --bottom: 1rem; } }
 </style>

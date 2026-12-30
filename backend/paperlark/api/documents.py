@@ -4,13 +4,14 @@ delete, restore."""
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from psycopg import Connection
 from pydantic import BaseModel, ConfigDict, Field
 
 from paperlark.api.access import (
     RequestHeader, connection, library_errors, require_authenticated, transaction,
 )
+from paperlark.api.errors import ApiError
 from paperlark.api.files import download_response, preview_response
 from paperlark.api.paging import DEFAULT_LIMIT, Limit, position, respond
 from paperlark.library import documents, folders, suggestions
@@ -48,7 +49,7 @@ def list_documents(
     following page.
     """
     if sum((open, inbox, trash)) != 1:
-        raise HTTPException(status_code=422, detail="Choose one of open, inbox, or trash")
+        raise ApiError(422, "invalid_request", "Choose one of open, inbox, or trash")
     start = position(after)
     with library_errors("list documents"), connection(request) as database:
         if open:

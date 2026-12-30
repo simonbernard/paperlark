@@ -15,32 +15,13 @@
 
 <div class="field">
   <Label.Root for={id}>
-    {#snippet child({ props })}<label {...props} class="label">{label}</label>{/snippet}
+    {#snippet child({ props })}<label {...props} class="pl-field-label">{label}</label>{/snippet}
   </Label.Root>
-  <textarea {id} bind:value aria-describedby={hint ? `${id}-hint` : undefined} class="input" {...rest}></textarea>
-  {#if hint}<small id={`${id}-hint`} class="hint">{hint}</small>{/if}
+  <textarea {id} bind:value aria-describedby={hint ? `${id}-hint` : undefined} class="pl-field textarea" {...rest}></textarea>
+  {#if hint}<small id={`${id}-hint`} class="pl-field-hint">{hint}</small>{/if}
 </div>
 
 <style>
   .field { display: grid; gap: .5rem; }
-  .label { font-size: var(--type-small); font-weight: 650; }
-  .input {
-    width: 100%;
-    min-height: 5.5rem;
-    padding: .8rem .95rem;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: var(--color-surface);
-    box-shadow: var(--shadow-sm);
-    color: var(--color-ink);
-    font-family: var(--font-body);
-    font-size: var(--type-body);
-    line-height: 1.5;
-    resize: vertical;
-    transition: box-shadow .15s ease;
-  }
-  .input::placeholder { color: var(--color-placeholder); }
-  .input:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  .hint { color: var(--color-muted); font-size: var(--type-small); line-height: 1.5; }
-  @media (forced-colors: active) { .input:focus-visible { outline: 2px solid; } }
+  .textarea { min-height: 5.5rem; line-height: 1.5; resize: vertical; }
 </style>

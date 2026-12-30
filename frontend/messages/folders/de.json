@@ -1,0 +1,127 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "folders_name_required": "Gib einen Namen für den Ordner ein.",
+  "folders_name_slash": "Ein Ordnername darf kein „/“ enthalten.",
+  "folders_top_level": "{root} (oberste Ebene)",
+  "folders_inside": "Liegt in",
+  "folders_description_placeholder": "z. B. Versicherung, Reparaturen und Steuern für unseren Golf",
+  "folders_pane_label": "Ordnereinstellungen",
+  "folders_pane_partners": "Partner",
+  "folders_pane_document_types": "Dokumenttypen",
+  "folders_pane_tags": "Tags",
+  "folders_pane_documents": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} Dokument",
+        "countPlural=other": "{count} Dokumente"
+      }
+    }
+  ],
+  "folders_pane_photos": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} Foto",
+        "countPlural=other": "{count} Fotos"
+      }
+    }
+  ],
+  "folders_pane_subfolders": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} Unterordner",
+        "countPlural=other": "{count} Unterordner"
+      }
+    }
+  ],
+  "folders_pane_delete_subfolders": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Sein Unterordner wird ebenfalls gelöscht.",
+        "countPlural=other": "Seine {count} Unterordner werden ebenfalls gelöscht."
+      }
+    }
+  ],
+  "folders_pane_delete_photos": "Seine Fotos kommen in den Papierkorb, wo du sie wiederherstellen kannst.",
+  "folders_pane_delete_documents": "Dokumente, die in keinem anderen Ordner liegen, kommen in den Papierkorb, wo du sie wiederherstellen kannst.",
+  "folders_pane_saved_check": "Gespeichert. Paperlark prüft jetzt, welche Dokumente passen.",
+  "folders_pane_what_belongs": "Was gehört hierher?",
+  "folders_pane_description_hint": "Paperlark legt Dokumente ab, die zum Namen des Ordners und zu dieser Beschreibung passen.",
+  "folders_pane_save_changes": "Änderungen speichern",
+  "folders_pane_learned": "Was Paperlark gelernt hat",
+  "folders_pane_learned_empty": "Noch nichts. Paperlark lernt von den Dokumenten, die du selbst hier ablegst.",
+  "folders_pane_contents": "Inhalt",
+  "folders_pane_delete": "Ordner löschen",
+  "folders_pane_delete_title": "„{name}“ löschen?",
+  "folders_pane_deleting": "Wird gelöscht …",
+  "folders_new_title": "Neuer Ordner",
+  "folders_new_description_photos": "Fotos landen dort, wo du sie ablegst; Fotos ohne Ordner kommen in den Ordner des Monats, in dem sie aufgenommen wurden.",
+  "folders_new_description_documents": "Paperlark füllt Ordner selbst: Es fügt Dokumente hinzu, die zum Namen und zur Beschreibung des Ordners passen.",
+  "folders_new_name_placeholder_photos": "z. B. Urlaub",
+  "folders_new_name_placeholder_documents": "z. B. Auto",
+  "folders_new_what_belongs": "Was gehört hierher? (optional)",
+  "folders_new_description_hint": "Je genauer, desto besser erkennt Paperlark, was hierher gehört. Du kannst das später ändern.",
+  "folders_new_creating": "Wird erstellt …",
+  "folders_new_create": "Ordner erstellen",
+  "folders_suggestion_title": "Neuer Ordner: {name}",
+  "folders_suggestion_label": "Vorgeschlagener Ordner",
+  "folders_suggestion_lead": [
+    {
+      "declarations": [
+        "input count",
+        "input where",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Paperlark schlägt den neuen Ordner {where} für {count} Dokument vor, das in keinen bestehenden Ordner passt.",
+        "countPlural=other": "Paperlark schlägt den neuen Ordner {where} für {count} Dokumente vor, die in keinen bestehenden Ordner passen."
+      }
+    }
+  ],
+  "folders_suggestion_accept": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Ordner erstellen und es ablegen",
+        "countPlural=other": "Ordner erstellen und alle {count} ablegen"
+      }
+    }
+  ],
+  "folders_suggestion_note": "Verworfene Ordner werden nicht erneut vorgeschlagen. Du kannst sie trotzdem selbst erstellen."
+}

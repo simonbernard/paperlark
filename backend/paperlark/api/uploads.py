@@ -5,13 +5,14 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from psycopg import Connection, Error
 from psycopg_pool import PoolTimeout
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from paperlark.api.access import RequestHeader, require_authenticated, tenant_pool
+from paperlark.api.errors import ApiError, from_exception
 from paperlark.api.files import preview_response
 from paperlark.jobs.fence import StaleRun
 from paperlark.jobs.kinds import PROCESS_UPLOAD, UPLOAD_PRIORITY
@@ -35,9 +36,9 @@ def runner(request: Request) -> Runner:
     return Runner(tenant_pool(request), state.settings, getattr(state, "models", None))
 
 
-def database_unavailable(message: str, *args: object) -> HTTPException:
+def database_unavailable(message: str, *args: object) -> ApiError:
     logger.exception(message, *args)
-    return HTTPException(status_code=503, detail="Upload database is unavailable")
+    return ApiError(503, "database_unavailable", "Upload database is unavailable")
 
 
 def content_length(request: Request, limit: int) -> int | None:
@@ -46,11 +47,11 @@ def content_length(request: Request, limit: int) -> int | None:
     try:
         size = int(request.headers["content-length"])
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid Content-Length") from None
+        raise ApiError(400, "invalid_content_length", "Invalid Content-Length") from None
     if size < 0:
-        raise HTTPException(status_code=400, detail="Invalid Content-Length")
+        raise ApiError(400, "invalid_content_length", "Invalid Content-Length")
     if size > limit:
-        raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
+        raise ApiError(413, "upload_too_large", "Upload exceeds the configured size limit", max_bytes=limit)
     return size
 
 
@@ -115,25 +116,25 @@ async def upload(
         )
         return await run_in_threadpool(pipeline.describe, stored.id)
     except DocumentNotFound:
-        raise HTTPException(status_code=404, detail="Document not found") from None
+        raise ApiError(404, "document_not_found", "Document not found") from None
     except FolderNotFound:
-        raise HTTPException(status_code=404, detail="Folder not found") from None
+        raise ApiError(404, "folder_not_found", "Folder not found") from None
     except RevisionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise from_exception(409, exc, "revision_conflict") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not persist upload") from None
     except UploadTooLarge as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from None
+        raise from_exception(413, exc, "upload_too_large") from None
     except IncompleteUpload as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise from_exception(400, exc, "incomplete_upload") from None
     except ClientDisconnect:
         logger.warning("Upload interrupted")
-        raise HTTPException(status_code=400, detail="Upload interrupted") from None
+        raise ApiError(400, "upload_interrupted", "Upload interrupted") from None
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+        raise from_exception(422, exc, "invalid_request") from None
     except OSError:
         logger.exception("Could not receive upload")
-        raise HTTPException(status_code=500, detail="Could not receive upload") from None
+        raise ApiError(500, "upload_failed", "Could not receive upload") from None
 
 
 @router.get("/{upload_id}")
@@ -141,12 +142,12 @@ def upload_status(request: Request, upload_id: UUID) -> dict[str, Any]:
     try:
         return runner(request).describe(upload_id)
     except UploadNotFound:
-        raise HTTPException(status_code=404, detail="Upload not found") from None
+        raise ApiError(404, "upload_not_found", "Upload not found") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not load upload %s", upload_id) from None
     except ValueError:
         logger.exception("Could not read the stored results of upload %s", upload_id)
-        raise HTTPException(status_code=409, detail="Stored upload results are invalid") from None
+        raise ApiError(409, "upload_results_invalid", "Stored upload results are invalid") from None
 
 
 @router.post("/{upload_id}/dismiss", status_code=204)
@@ -155,11 +156,11 @@ def dismiss(request: Request, upload_id: UUID, _request_header: RequestHeader) -
     try:
         dismissed = runner(request).store.dismiss(upload_id)
     except UploadNotFound:
-        raise HTTPException(status_code=404, detail="Upload not found") from None
+        raise ApiError(404, "upload_not_found", "Upload not found") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not dismiss upload %s", upload_id) from None
     if not dismissed:
-        raise HTTPException(status_code=409, detail="Only failed uploads can be dismissed")
+        raise ApiError(409, "upload_not_failed", "Only failed uploads can be dismissed")
 
 
 @router.get("/{upload_id}/preview")
@@ -171,7 +172,7 @@ def preview(request: Request, upload_id: UUID) -> Response:
         with pipeline.store.connection() as connection:
             content = content_ref(connection, upload_id)
     except UploadNotFound:
-        raise HTTPException(status_code=404, detail="Upload not found") from None
+        raise ApiError(404, "upload_not_found", "Upload not found") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not load preview for %s", upload_id) from None
     return preview_response(request, content)
@@ -186,16 +187,18 @@ def run_step(
     try:
         return pipeline.run(upload_id, step)
     except UploadNotFound:
-        raise HTTPException(status_code=404, detail="Upload not found") from None
+        raise ApiError(404, "upload_not_found", "Upload not found") from None
     except StepNotFound:
-        raise HTTPException(status_code=404, detail="Pipeline step not found") from None
+        raise ApiError(404, "step_not_found", "Pipeline step not found") from None
     except DATABASE_ERRORS:
         raise database_unavailable("Could not persist step %s for %s", step, upload_id) from None
     except PrerequisiteMissing as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise from_exception(409, exc, "prerequisite_missing") from None
     except StepError as exc:
         logger.exception("Step %s failed for upload %s", step, upload_id)
-        raise HTTPException(status_code=409, detail=exc.run.message or "Step failed") from None
+        raise ApiError(
+            409, exc.run.error_code or "step_failed", exc.run.message or "Step failed",
+        ) from None
     except (OSError, ValueError, StaleRun):
         logger.exception("Step %s failed for upload %s", step, upload_id)
-        raise HTTPException(status_code=409, detail="Stored upload is unavailable or invalid") from None
+        raise ApiError(409, "stored_file_unavailable", "Stored upload is unavailable or invalid") from None

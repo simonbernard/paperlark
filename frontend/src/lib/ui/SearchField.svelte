@@ -2,6 +2,8 @@
   import { Input } from "bits-ui";
   import Search from "@lucide/svelte/icons/search";
   import X from "@lucide/svelte/icons/x";
+  import { m } from "../../paraglide/messages";
+  import IconButton from "./IconButton.svelte";
 
   type Props = {
     value?: string;
@@ -42,65 +44,42 @@
 </script>
 
 <form class={["search", { compact }]} role="search" onsubmit={submit} {onfocusout}>
-  <Search class="icon" size={compact ? 18 : 22} aria-hidden="true" />
+  <span class="icon"><Search size={compact ? 18 : 22} aria-hidden="true" /></span>
   <Input.Root type="search" bind:value bind:ref={input} {placeholder} aria-label={label} autocomplete="off" {onkeydown}>
     {#snippet child({ props })}<input {...props} class="input" />{/snippet}
   </Input.Root>
   {#if value}
-    <button type="button" class="clear" aria-label="Clear search" title="Clear search" onclick={clear}>
-      <X size={compact ? 16 : 18} aria-hidden="true" />
-    </button>
+    <span class="clear">
+      <IconButton label={m.ui_search_field_clear()} size={compact ? "sm" : "md"} variant="ghost" onclick={clear}>
+        <X size={compact ? 16 : 18} aria-hidden="true" />
+      </IconButton>
+    </span>
   {/if}
 </form>
 
 <style>
-  .search { position: relative; width: 100%; }
-  .search :global(.icon) {
-    position: absolute;
-    top: 50%;
-    left: 1.25rem;
-    color: var(--color-muted);
-    transform: translateY(-50%);
-    pointer-events: none;
-  }
-  .compact :global(.icon) { left: .95rem; }
+  .search { --inset: 1.25rem; position: relative; width: 100%; }
+  .compact { --inset: .95rem; }
+  .icon, .clear { position: absolute; top: 50%; display: grid; transform: translateY(-50%); }
+  .icon { left: var(--inset); color: var(--color-muted); pointer-events: none; }
+  .clear { right: .9rem; }
+  .compact .clear { right: .4rem; }
   .input {
     width: 100%;
     min-height: 3.75rem;
-    padding: 0 1.4rem 0 3.4rem;
+    padding: 0 3rem 0 3.4rem;
     border: none;
-    border-radius: 999px;
+    border-radius: var(--radius-full);
     background: var(--color-surface);
     box-shadow: var(--shadow-md);
     color: var(--color-ink);
     font-family: var(--font-body);
-    font-size: 1.1rem;
-    transition: box-shadow .15s ease;
+    font-size: var(--type-lead);
+    transition: box-shadow var(--duration-fast) var(--ease);
   }
+  .compact .input { min-height: var(--control-lg); padding: 0 2.4rem 0 2.6rem; box-shadow: var(--shadow-sm); font-size: var(--type-small); }
+  .input:focus-visible { box-shadow: var(--shadow-focus); }
+  .input::placeholder { color: var(--color-placeholder); }
   /* The browser's own clear button only empties the text; ours ends the search. */
   .input::-webkit-search-cancel-button { display: none; }
-  .clear {
-    position: absolute;
-    top: 50%;
-    right: .9rem;
-    width: 1.75rem;
-    height: 1.75rem;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--color-muted);
-    transform: translateY(-50%);
-    cursor: pointer;
-  }
-  .compact .clear { right: .5rem; }
-  .clear:hover { background: var(--color-surface-muted); color: var(--color-ink); }
-  .clear:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  .input { padding-right: 3rem; }
-  .compact .input { min-height: 2.5rem; padding: 0 2.4rem 0 2.6rem; box-shadow: var(--shadow-sm); font-size: var(--type-small); }
-  .input::placeholder { color: var(--color-placeholder); }
-  .input:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  @media (forced-colors: active) { .input:focus-visible { outline: 2px solid; } }
 </style>

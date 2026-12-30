@@ -1,9 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { message, request, send } from "../api";
-  import { emailError, reason } from "../auth/validation";
+  import { emailError } from "../auth/validation";
+  import { formatDate } from "../format";
   import Alert from "../ui/Alert.svelte";
   import Button from "../ui/Button.svelte";
+  import Form from "../ui/Form.svelte";
+  import ItemRow from "../ui/ItemRow.svelte";
+  import List from "../ui/List.svelte";
+  import Note from "../ui/Note.svelte";
   import TextField from "../ui/TextField.svelte";
 
   type User = { id: string; email: string; current: boolean };
@@ -32,7 +38,7 @@
         request<Invitation[]>("/api/users/invitations"),
       ]);
     } catch (caught) {
-      error = reason(message(caught));
+      error = message(caught);
     }
   }
 
@@ -42,7 +48,7 @@
     try {
       await action();
     } catch (caught) {
-      error = reason(message(caught));
+      error = message(caught);
     } finally {
       busy = false;
       removing = null;
@@ -59,8 +65,7 @@
     });
   }
 
-  function invite(event: SubmitEvent) {
-    event.preventDefault();
+  function invite() {
     emailProblem = emailError(email);
     if (!emailProblem) void createLink(email);
   }
@@ -89,79 +94,51 @@
       uncopied = address;
     }
   }
-
-  function day(value: string): string {
-    return new Date(value).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  }
 </script>
 
 {#if error}<Alert>{error}</Alert>{/if}
-<p class="note">Everyone here can see the whole library and add or remove users.</p>
-<ul class="list">
+<Note>{m.settings_users_note()}</Note>
+<List gap="md">
   {#each users as user (user.id)}
-    <li class="row">
-      <span class="text">
-        <span class="label">{user.email}{#if user.current} <span class="meta">&nbsp;(you)</span>{/if}</span>
-      </span>
-      {#if user.current}
-        <!-- Nobody removes themselves, so the library always keeps a user. -->
-      {:else if removing === user.id}
-        <Button variant="danger" disabled={busy} onclick={() => remove(user)}>Remove access</Button>
-        <Button variant="secondary" onclick={() => (removing = null)}>Cancel</Button>
-      {:else}
-        <Button variant="secondary" aria-label={`Remove ${user.email}`} onclick={() => (removing = user.id)}>Remove</Button>
-      {/if}
-    </li>
+    <ItemRow label={user.email} badge={user.current ? m.settings_users_you() : undefined}>
+      {#snippet actions()}
+        {#if user.current}
+          <!-- Nobody removes themselves, so the library always keeps a user. -->
+        {:else if removing === user.id}
+          <Button variant="danger" disabled={busy} onclick={() => remove(user)}>{m.settings_users_remove_access()}</Button>
+          <Button variant="secondary" onclick={() => (removing = null)}>{m.common_cancel()}</Button>
+        {:else}
+          <Button variant="secondary" aria-label={m.settings_users_remove_user({ email: user.email })} onclick={() => (removing = user.id)}>{m.common_remove()}</Button>
+        {/if}
+      {/snippet}
+    </ItemRow>
   {/each}
   {#each invitations as invitation (invitation.id)}
-    <li class="row">
-      <span class="text">
-        <span class="label">{invitation.email}</span>
-        <span class="meta">Invited · link expires {day(invitation.expires_at)}</span>
-      </span>
-      {#if links[invitation.email]}
-        <Button variant="secondary" onclick={() => copy(invitation.email)}>{copied === invitation.email ? "Copied" : "Copy link"}</Button>
-      {:else}
-        <Button variant="secondary" disabled={busy} onclick={() => createLink(invitation.email)}>New link</Button>
-      {/if}
-      <Button variant="secondary" disabled={busy} onclick={() => revoke(invitation)}>Revoke</Button>
+    <ItemRow label={invitation.email} meta={m.settings_users_invited({ date: formatDate(invitation.expires_at) })}>
+      {#snippet actions()}
+        {#if links[invitation.email]}
+          <Button variant="secondary" onclick={() => copy(invitation.email)}>{copied === invitation.email ? m.settings_users_copied() : m.settings_users_copy_link()}</Button>
+        {:else}
+          <Button variant="secondary" disabled={busy} onclick={() => createLink(invitation.email)}>{m.settings_users_new_link()}</Button>
+        {/if}
+        <Button variant="secondary" disabled={busy} onclick={() => revoke(invitation)}>{m.settings_users_revoke()}</Button>
+      {/snippet}
       {#if uncopied === invitation.email}
-        <div class="uncopied">
-          <TextField
-            label={`Invitation link for ${invitation.email}`} value={links[invitation.email]} readonly
-            hint="Could not copy. Select the link and copy it yourself."
-            onfocus={(event) => event.currentTarget.select()}
-          />
-        </div>
+        <TextField
+          label={m.settings_users_link_label({ email: invitation.email })} value={links[invitation.email]} readonly
+          hint={m.settings_users_copy_failed()}
+          onfocus={(event) => event.currentTarget.select()}
+        />
       {/if}
-    </li>
+    </ItemRow>
   {/each}
-</ul>
+</List>
 
-<form class="form" onsubmit={invite} novalidate>
+<Form onsubmit={invite} spacing="tight">
   <TextField
-    label="Invite by email" type="email" bind:value={email} autocomplete="off" placeholder="name@example.com"
-    hint="Paperlark sends no email: copy the link and share it privately."
+    label={m.settings_users_invite()} type="email" bind:value={email} autocomplete="off" placeholder={m.settings_users_invite_placeholder()}
+    hint={m.settings_users_invite_hint()}
     error={emailProblem} oninput={() => (emailProblem = undefined)}
   />
-  <div><Button type="submit" disabled={busy || !email}>Create invitation link</Button></div>
-</form>
-
-<style>
-  .note { margin: 0; color: var(--color-muted); font-size: var(--type-small); }
-  .list { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: .75rem;
-    padding: .75rem 1rem;
-    border-radius: var(--radius-sm);
-    background: var(--color-background);
-  }
-  .text { display: grid; flex: 1; gap: .15rem; min-width: 0; }
-  .label { font-weight: 600; overflow-wrap: anywhere; }
-  .meta { color: var(--color-muted); font-size: var(--type-small); font-weight: 400; }
-  .form { display: grid; gap: .75rem; }
-  .uncopied { flex-basis: 100%; }
-</style>
+  <div><Button type="submit" disabled={busy || !email}>{m.settings_users_create_link()}</Button></div>
+</Form>

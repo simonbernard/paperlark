@@ -5,9 +5,12 @@
   import Plus from "@lucide/svelte/icons/plus";
   import Trash from "@lucide/svelte/icons/trash-2";
   import { untrack } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { SvelteSet } from "svelte/reactivity";
   import type { Folders } from "../folders/folders.svelte";
+  import IconButton from "../ui/IconButton.svelte";
   import NavItem from "../ui/NavItem.svelte";
+  import Note from "../ui/Note.svelte";
   import SectionHeading from "../ui/SectionHeading.svelte";
   import type { RailPlace } from "./navigation";
 
@@ -47,9 +50,9 @@
 </script>
 
 {#snippet add(parentId: string | null, name: string)}
-  <button class="add" aria-label={`New folder in ${name}`} title={`New folder in ${name}`} onclick={() => onNewFolder(parentId)}>
+  <IconButton label={m.shell_rail_new_folder_in({ name })} size="sm" variant="ghost" onclick={() => onNewFolder(parentId)}>
     <Plus size={16} aria-hidden="true" />
-  </button>
+  </IconButton>
 {/snippet}
 
 {#snippet branch(parentId: string | null, depth: number)}
@@ -76,22 +79,22 @@
 {#snippet rootActions()}{@render add(null, rootName)}{/snippet}
 {#snippet rootChildren()}{@render branch(null, 1)}{/snippet}
 
-<nav class="rail" aria-label="Folders">
+<nav class="rail" aria-label={m.shell_rail_folders()}>
   {#if !expanded}
     <!-- Collapsed, the tree is hidden; its two fixed entries stay reachable as icons. -->
     <ul class="list">
       {#if inbox}
-        <NavItem label="Inbox" icon={Inbox} compact active={place?.kind === "inbox"} onclick={() => onGo({ kind: "inbox" })} />
+        <NavItem label={m.common_inbox()} icon={Inbox} compact active={place?.kind === "inbox"} onclick={() => onGo({ kind: "inbox" })} />
       {/if}
       <NavItem label={rootName} icon={FolderOpen} compact active={place?.kind === "root" || place?.kind === "folder"} onclick={() => onGo({ kind: "root" })} />
     </ul>
   {/if}
   <div class={["folders", "quiet-scroll", { hidden: !expanded }]}>
-    <SectionHeading text="Folders" />
-    {#if folders.error}<p class="note">Folders could not be loaded.</p>{/if}
+    <SectionHeading text={m.shell_rail_folders()} inset />
+    {#if folders.error}<div class="note"><Note tone="error">{m.shell_rail_folders_failed()}</Note></div>{/if}
     <ul class="list">
       {#if inbox}
-        <NavItem label="Inbox" icon={Inbox} active={place?.kind === "inbox"} onclick={() => onGo({ kind: "inbox" })} />
+        <NavItem label={m.common_inbox()} icon={Inbox} active={place?.kind === "inbox"} onclick={() => onGo({ kind: "inbox" })} />
       {/if}
       <NavItem
         label={rootName}
@@ -105,32 +108,24 @@
     </ul>
   </div>
   <ul class="list bottom">
-    <NavItem label="Trash" icon={Trash} compact={!expanded} active={place?.kind === "trash"} onclick={() => onGo({ kind: "trash" })} />
+    <NavItem label={m.common_trash()} icon={Trash} compact={!expanded} active={place?.kind === "trash"} onclick={() => onGo({ kind: "trash" })} />
   </ul>
 </nav>
 
 <style>
   .rail { min-height: 0; flex: 1; display: flex; flex-direction: column; gap: .15rem; }
-  .list { display: flex; flex-direction: column; gap: .15rem; margin: 0; padding: 0; }
+  .list { display: flex; flex-direction: column; gap: .15rem; }
   /* Scrolling clips sideways too; the negative margin keeps the expand arrows, which hang
      into the rail's left padding, inside the visible area. */
-  .folders { min-height: 0; flex: 1; margin-left: -1rem; padding-left: 1rem; overflow-y: auto; transition: opacity .15s ease; }
-  .hidden { visibility: hidden; opacity: 0; }
-  .note { margin: .2rem 0 .4rem .7rem; color: var(--color-error); font-size: var(--type-small); }
-  .bottom { margin-top: .75rem; }
-  .add {
-    width: 1.75rem;
-    height: 1.75rem;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--color-muted);
-    cursor: pointer;
+  .folders {
+    min-height: 0;
+    flex: 1;
+    margin-left: -1rem;
+    padding-left: 1rem;
+    overflow-y: auto;
+    transition: opacity var(--duration-fast) var(--ease);
   }
-  .add:hover { background: var(--color-background); color: var(--color-accent); }
-  .add:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  @media (forced-colors: active) { .add:focus-visible { outline: 2px solid; } }
+  .hidden { visibility: hidden; opacity: 0; }
+  .note { margin: .2rem 0 .4rem .7rem; }
+  .bottom { margin-top: .75rem; }
 </style>

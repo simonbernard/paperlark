@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { message, send } from "../api";
+  import { languageOptions, locale, setLanguage } from "../i18n.svelte";
   import Button from "../ui/Button.svelte";
+  import Form from "../ui/Form.svelte";
+  import Select from "../ui/Select.svelte";
   import TextField from "../ui/TextField.svelte";
   import AuthLayout from "./AuthLayout.svelte";
   import { browserLabel } from "./session";
-  import { emailError, newPasswordError, PASSWORD_HINT, reason, repeatError } from "./validation";
+  import { emailError, newPasswordError, passwordHint, repeatError } from "./validation";
 
   let { onSignedIn }: { onSignedIn: () => void } = $props();
 
@@ -16,56 +19,55 @@
   let error = $state("");
   let fieldErrors = $state<{ name?: string; email?: string; password?: string; repeated?: string }>({});
   let saving = $state(false);
-  let form: HTMLFormElement;
 
-  async function setUp(event: SubmitEvent) {
-    event.preventDefault();
+  async function setUp() {
     error = "";
     fieldErrors = {
-      name: name.trim() ? undefined : "Enter a name.",
+      name: name.trim() ? undefined : m.auth_setup_name_missing(),
       email: emailError(email),
       password: newPasswordError(password),
       repeated: repeatError(password, repeated),
     };
-    if (Object.values(fieldErrors).some(Boolean)) {
-      await tick();
-      form.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
-      return;
-    }
+    if (Object.values(fieldErrors).some(Boolean)) return;
     saving = true;
     try {
-      await send("/api/auth/setup", "POST", { name, email, password, label: browserLabel() });
+      await send("/api/auth/setup", "POST", { name, email, password, language: locale(), label: browserLabel() });
       onSignedIn();
     } catch (caught) {
-      error = reason(message(caught));
+      error = message(caught);
     } finally {
       saving = false;
     }
   }
 </script>
 
-<AuthLayout eyebrow="WELCOME" title="Set up Paperlark." lead="Name your library and create the first account." {error}>
-  <form bind:this={form} onsubmit={setUp} novalidate>
+<AuthLayout eyebrow={m.auth_setup_eyebrow()} title={m.auth_setup_title()} lead={m.auth_setup_lead()} {error}>
+  <Form onsubmit={setUp}>
+    <!-- The interface switches at once, so the rest of the form reads in the chosen language. -->
+    <Select
+      label={m.auth_setup_language()} bind:value={() => locale(), setLanguage} options={languageOptions()}
+      hint={m.auth_setup_language_hint()}
+    />
     <TextField
-      label="Household, team, or organization" bind:value={name} required maxlength={255} autocomplete="organization" placeholder="Smith family"
+      label={m.auth_setup_name()} bind:value={name} required maxlength={255} autocomplete="organization" placeholder={m.auth_setup_name_placeholder()}
       error={fieldErrors.name} oninput={() => (fieldErrors.name = undefined)}
     />
     <TextField
-      label="Your email" type="email" bind:value={email} required autocomplete="email" placeholder="you@example.com"
+      label={m.auth_setup_email()} type="email" bind:value={email} required autocomplete="email" placeholder={m.auth_email_placeholder()}
       error={fieldErrors.email} oninput={() => (fieldErrors.email = undefined)}
     />
     <TextField
-      label="Password" type="password" bind:value={password} required autocomplete="new-password" hint={PASSWORD_HINT}
+      label={m.auth_password()} type="password" bind:value={password} required autocomplete="new-password" hint={passwordHint()}
       error={fieldErrors.password} oninput={() => (fieldErrors.password = undefined)}
     />
     <TextField
-      label="Repeat password" type="password" bind:value={repeated} required autocomplete="new-password"
+      label={m.auth_repeat_password()} type="password" bind:value={repeated} required autocomplete="new-password"
       error={fieldErrors.repeated} oninput={() => (fieldErrors.repeated = undefined)}
     />
     <Button type="submit" fullWidth disabled={saving}>
-      {saving ? "Setting up…" : "Get started"}
+      {saving ? m.auth_setup_submitting() : m.auth_setup_submit()}
       {#snippet trailing()}→{/snippet}
     </Button>
-  </form>
-  <p class="help">You can invite others later in the workspace settings.</p>
+  </Form>
+  {#snippet help()}{m.auth_setup_help()}{/snippet}
 </AuthLayout>

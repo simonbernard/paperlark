@@ -1,18 +1,22 @@
 <script lang="ts">
-  import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Settings from "@lucide/svelte/icons/settings-2";
   import Upload from "@lucide/svelte/icons/upload";
   import { untrack } from "svelte";
+  import { m } from "../../paraglide/messages";
   import type { DocumentItem } from "../api";
   import DocumentPane from "../documents/DocumentPane.svelte";
   import SearchResults from "../documents/SearchResults.svelte";
   import FolderPane from "../folders/FolderPane.svelte";
   import { photoFolders } from "../folders/folders.svelte";
   import { Pager } from "../paging.svelte";
-  import { PHOTOS_ROOT_NAME, type Pane, type PhotoPlace } from "../shell/navigation";
+  import { photosRootName, type Pane, type PhotoPlace } from "../shell/navigation";
   import Alert from "../ui/Alert.svelte";
+  import type { Crumb } from "../ui/Breadcrumbs.svelte";
   import IconButton from "../ui/IconButton.svelte";
+  import Note from "../ui/Note.svelte";
+  import PageHeader from "../ui/PageHeader.svelte";
   import SearchToggle from "../ui/SearchToggle.svelte";
+  import SplitLayout from "../ui/SplitLayout.svelte";
   import UploadPane from "../uploads/UploadPane.svelte";
   import { uploads } from "../uploads/uploads.svelte";
   import PhotoGrid, { type Tile } from "./PhotoGrid.svelte";
@@ -35,23 +39,25 @@
   // The API allows up to 200 per page; a screenful or two of thumbnails.
   const PAGE = 120;
   const EMPTY = {
-    photos: "No photos yet. Drop photos here or upload them; each goes into the folder of the month it was taken.",
-    "photo-folder": "No photos in this folder.",
-    "photo-trash": "The trash is empty.",
+    photos: m.photos_view_empty,
+    "photo-folder": m.photos_view_empty_folder,
+    "photo-trash": m.photos_view_empty_trash,
   };
 
   const folder = $derived(place.kind === "photo-folder" ? photoFolders.byId(place.id) : undefined);
-  const title = $derived(place.kind === "photo-trash" ? "Trash" : place.kind === "photos" ? PHOTOS_ROOT_NAME : (folder?.name ?? ""));
-  // Ancestors from the top, for the breadcrumb.
-  const trail = $derived.by(() => {
-    const result = [];
-    for (let id = folder?.parent_id; id; id = photoFolders.byId(id)?.parent_id) {
-      const ancestor = photoFolders.byId(id);
-      if (!ancestor) break;
-      result.unshift(ancestor);
-    }
-    return result;
-  });
+  const title = $derived(place.kind === "photo-trash" ? m.common_trash() : place.kind === "photos" ? photosRootName() : (folder?.name ?? ""));
+  // The library is the top level, like for documents; the trail ends above the page shown.
+  const crumbs = $derived<Crumb[]>([
+    { key: "library", label: m.common_photos(), onclick: () => onOpen({ kind: "photos" }) },
+    ...(place.kind === "photo-folder"
+      ? [
+        { key: "photos", label: photosRootName(), onclick: () => onOpen({ kind: "photos" }) },
+        ...photoFolders.ancestors(place.id).map((ancestor) => ({
+          key: ancestor.id, label: ancestor.name, onclick: () => onOpen({ kind: "photo-folder", id: ancestor.id }),
+        })),
+      ]
+      : []),
+  ]);
 
   const pager = new Pager<DocumentItem>(PAGE);
   let query = $state("");
@@ -105,51 +111,49 @@
     onPane(id ? { kind: "photo", id } : null, pane?.kind === "photo" && id !== null);
   }
 
-  function toggleFolderPane() {
-    onPane(pane?.kind === "folder" ? null : { kind: "folder" });
-  }
 </script>
 
-<div class={["layout", { "with-pane": pane }]}>
-<div class="view page">
-  <header class="header">
-    <!-- Every photo page has the trail, so the title sits at the same height everywhere. -->
-    <nav class="trail" aria-label="Folder path">
-      <button class="crumb" aria-current={place.kind === "photos" ? "page" : undefined} onclick={() => onOpen({ kind: "photos" })}>{PHOTOS_ROOT_NAME}</button>
-      {#each trail as ancestor (ancestor.id)}
-        <ChevronRight size={14} aria-hidden="true" />
-        <button class="crumb" onclick={() => onOpen({ kind: "photo-folder", id: ancestor.id })}>{ancestor.name}</button>
-      {/each}
-      {#if place.kind !== "photos"}
-        <ChevronRight size={14} aria-hidden="true" />
-        <span class="crumb current" aria-current="page">{title}</span>
-      {/if}
-    </nav>
-    <div class="title-row">
-      <h1 class="title">{title}</h1>
-      <div class="tools">
-        {#key place}
-          <SearchToggle
-            bind:value={query}
-            label={`Search in ${title}`}
-            placeholder={`Search in ${title}…`}
-            {onSearch}
-            onClear={() => onSearch("")}
-          />
-        {/key}
-        {#if place.kind !== "photo-trash"}
-          <IconButton label={`Upload to ${title}`} onclick={onUpload}>
-            <Upload size={18} aria-hidden="true" />
-          </IconButton>
-        {/if}
-        {#if place.kind === "photo-folder"}
-          <IconButton label="Folder settings" pressed={pane?.kind === "folder"} onclick={toggleFolderPane}>
-            <Settings size={18} aria-hidden="true" />
-          </IconButton>
-        {/if}
-      </div>
-    </div>
-  </header>
+{#snippet details()}
+  {#if selected}
+    <DocumentPane id={selected} onClose={() => onPane(null)} onChanged={() => (changes += 1)} onView={() => (viewing = selected)} />
+  {:else if pane?.kind === "upload"}
+    <UploadPane
+      id={pane.id}
+      onClose={() => onPane(null)}
+      onFiled={(documentId) => {
+        changes += 1;
+        onPane({ kind: "photo", id: documentId }, true);
+      }}
+    />
+  {:else if pane?.kind === "folder" && place.kind === "photo-folder"}
+    <FolderPane
+      id={place.id}
+      folders={photoFolders}
+      onClose={() => onPane(null)}
+      onDeleted={(parentId) => onOpen(parentId ? { kind: "photo-folder", id: parentId } : { kind: "photos" })}
+    />
+  {/if}
+{/snippet}
+
+{#snippet tools()}
+  {#key place}
+    <SearchToggle bind:value={query} label={m.photos_view_search_in({ place: title })} placeholder={m.photos_view_search_in_placeholder({ place: title })} {onSearch} onClear={() => onSearch("")} />
+  {/key}
+  {#if place.kind !== "photo-trash"}
+    <IconButton label={m.photos_view_upload_to({ place: title })} onclick={onUpload}><Upload size={18} aria-hidden="true" /></IconButton>
+  {/if}
+  {#if place.kind === "photo-folder"}
+    <IconButton label={m.photos_view_folder_settings()} pressed={pane?.kind === "folder"} onclick={() => onPane(pane?.kind === "folder" ? null : { kind: "folder" })}>
+      <Settings size={18} aria-hidden="true" />
+    </IconButton>
+  {/if}
+{/snippet}
+
+<SplitLayout
+  width="wide"
+  pane={selected || pane?.kind === "upload" || (pane?.kind === "folder" && place.kind === "photo-folder") ? details : undefined}
+>
+  <PageHeader {title} {crumbs} {tools} />
 
   {#if searching}
     <SearchResults
@@ -165,11 +169,11 @@
       onEverywhere={() => onOpen({ kind: "photos", q: searching })}
     />
   {:else}
-    <section aria-label="Photos" aria-busy={pager.loading}>
+    <section aria-label={m.common_photos()} aria-busy={pager.loading}>
       {#if pager.error}
         <Alert>{pager.error}</Alert>
       {:else if !pager.loading && !pager.items.length && !pending.length}
-        <p class="empty">{EMPTY[place.kind]}</p>
+        <Note size="body">{EMPTY[place.kind]()}</Note>
       {:else}
         <PhotoGrid
           items={tiles}
@@ -187,81 +191,4 @@
       {/if}
     </section>
   {/if}
-</div>
-{#if selected}
-  <div class="pane quiet-scroll">
-    <DocumentPane id={selected} onClose={() => onPane(null)} onChanged={() => (changes += 1)} onView={() => (viewing = selected)} />
-  </div>
-{:else if pane?.kind === "upload"}
-  <div class="pane quiet-scroll">
-    <UploadPane
-      id={pane.id}
-      onClose={() => onPane(null)}
-      onFiled={(documentId) => {
-        changes += 1;
-        onPane({ kind: "photo", id: documentId }, true);
-      }}
-    />
-  </div>
-{:else if pane?.kind === "folder" && place.kind === "photo-folder"}
-  <div class="pane quiet-scroll">
-    <FolderPane
-      id={place.id}
-      folders={photoFolders}
-      onClose={() => onPane(null)}
-      onDeleted={(parentId) => onOpen(parentId ? { kind: "photo-folder", id: parentId } : { kind: "photos" })}
-    />
-  </div>
-{/if}
-</div>
-
-<style>
-  .layout { min-height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); }
-  .with-pane { grid-template-columns: minmax(0, 1fr) clamp(24rem, 40%, 48rem); }
-  /* Thumbnails use the width a list of documents leaves empty. */
-  .view { --page-width: 96rem; min-width: 0; display: grid; align-content: start; gap: 1.5rem; }
-  .pane {
-    position: sticky;
-    top: 0;
-    align-self: start;
-    height: calc(100vh - 1.5rem);
-    overflow-y: auto;
-    background: var(--color-surface);
-    box-shadow: var(--shadow-side);
-  }
-  .header { display: grid; gap: .75rem; }
-  .trail { margin-left: -.3rem; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; color: var(--color-muted); }
-  .crumb {
-    padding: .15rem .3rem;
-    border: none;
-    border-radius: 6px;
-    background: none;
-    color: var(--color-muted);
-    font-family: var(--font-body);
-    font-size: var(--type-small);
-    cursor: pointer;
-  }
-  .crumb:hover { color: var(--color-accent); }
-  .crumb.current, .crumb[aria-current="page"] { color: var(--color-ink); }
-  .crumb.current:hover { color: var(--color-ink); }
-  .crumb:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  .title-row { min-height: 2.75rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-  .title {
-    min-width: 0;
-    margin: 0;
-    overflow: hidden;
-    font-family: var(--font-heading);
-    font-size: var(--type-heading);
-    font-weight: 400;
-    letter-spacing: -.035em;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tools { display: flex; align-items: center; gap: .35rem; }
-  .empty { margin: 0; color: var(--color-muted); }
-  @media (max-width: 900px) {
-    .with-pane { grid-template-columns: minmax(0, 1fr); }
-    .pane { position: fixed; inset: 0; z-index: 30; height: auto; box-shadow: none; }
-  }
-  @media (forced-colors: active) { .crumb:focus-visible { outline: 2px solid; } }
-</style>
+</SplitLayout>

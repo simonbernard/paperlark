@@ -3,12 +3,13 @@
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from paperlark.api.access import (
     RequestHeader, connection, library_errors, require_authenticated, transaction,
 )
+from paperlark.api.errors import ApiError
 from paperlark.api.paging import DEFAULT_LIMIT, Limit, position, respond
 from paperlark.library import documents, folders, knowledge
 
@@ -88,7 +89,7 @@ def update_folder(
         field: getattr(body, field) for field in body.model_fields_set
     }
     if "name" in changes and changes["name"] is None:
-        raise HTTPException(status_code=422, detail="A folder needs a name")
+        raise ApiError(422, "invalid_folder_name", "A folder needs a name")
     with library_errors("update a folder"), transaction(request) as database:
         folder = folders.update(database, folder_id, **changes)
         return present(folder, {})
@@ -102,10 +103,10 @@ def delete_folder(
     with library_errors("delete a folder"), transaction(request) as database:
         orphans = folders.orphaned_by_deletion(database, folder_id)
         if len(orphans) > CONFIRM_ABOVE and not confirm:
-            raise HTTPException(status_code=409, detail={
-                "message": "Confirm moving these documents to the trash",
-                "documents": len(orphans),
-            })
+            raise ApiError(
+                409, "confirm_trash", "Confirm moving these documents to the trash",
+                documents=len(orphans),
+            )
         trashed = folders.delete(database, folder_id)
         return {"deleted": str(folder_id), "trashed_documents": len(trashed)}
 

@@ -137,6 +137,18 @@ documents, trash, details), **Media library** (gallery by month), **Uploads**
 **Settings**, split into **Account** (password, signed-in devices, sign out) and
 **Workspace** (name, language and description of the owner, users).
 
+### Languages
+
+The interface speaks the library's language (German or English, chosen at
+setup and in the workspace settings), which is also the language Paperlark
+writes descriptions, tags, and file names in; before signing in, it follows the
+browser. Texts live in `frontend/messages/<area>/{en,de}.json` and are compiled
+by [Paraglide JS](https://paraglidejs.com) into `frontend/src/paraglide/`
+(generated, not committed). The API answers errors with a stable `code` the
+interface translates (`frontend/src/lib/errors.ts`); its `detail` is English
+only. `npm run check` in `frontend/` compiles the messages and type-checks;
+`npm run i18n:lint` reports missing and unused translations.
+
 How files are received, analyzed, filed, and moved is described in
 [PIPELINE.md](docs/PIPELINE.md). The endpoints at a glance:
 

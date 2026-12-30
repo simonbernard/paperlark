@@ -1,14 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { message, request, send } from "../api";
+  import { languageOptions, setLanguage } from "../i18n.svelte";
   import Alert from "../ui/Alert.svelte";
   import Button from "../ui/Button.svelte";
+  import Form from "../ui/Form.svelte";
   import FormActions from "../ui/FormActions.svelte";
   import Select from "../ui/Select.svelte";
   import TextArea from "../ui/TextArea.svelte";
+  import Section from "../ui/Section.svelte";
   import TextField from "../ui/TextField.svelte";
   import SettingsLayout from "./SettingsLayout.svelte";
-  import SettingsSection from "./SettingsSection.svelte";
   import UsersSection from "./UsersSection.svelte";
 
   type Filing = {
@@ -18,8 +21,6 @@
     /** The language is fixed once the library holds a document. */
     language_locked: boolean;
   };
-
-  const LANGUAGE_NAMES: Record<string, string> = { de: "Deutsch", en: "English" };
 
   let languages = $state<string[]>([]);
   let language = $state("");
@@ -39,20 +40,20 @@
     name = filing.name;
     profile = filing.settings.profile;
     saved = { name, language, profile };
+    setLanguage(language);
   }
 
   onMount(() => {
     request<Filing>("/api/settings").then(applyFiling).catch((caught) => (filingError = message(caught)));
   });
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
+  async function save() {
     saving = true;
     filingError = "";
     filingNote = "";
     try {
       applyFiling(await send<Filing>("/api/settings", "PUT", { name, language, profile }));
-      filingNote = "Saved. New documents use these settings.";
+      filingNote = m.settings_workspace_saved();
     } catch (caught) {
       filingError = message(caught);
     } finally {
@@ -61,40 +62,34 @@
   }
 </script>
 
-<SettingsLayout title="Workspace">
-  <SettingsSection heading="Filing">
+<SettingsLayout title={m.settings_workspace_title()}>
+  <Section heading={m.settings_workspace_filing()} level={2} spacing="loose">
     {#if filingError}<Alert>{filingError}</Alert>{/if}
     {#if languages.length}
-      <form class="form" onsubmit={save}>
-        <TextField label="Household, team, or organization" bind:value={name} required maxlength={255} />
+      <Form onsubmit={save}>
+        <TextField label={m.settings_workspace_name()} bind:value={name} required maxlength={255} />
         <Select
-          label="Language of descriptions, tags, facts, and file names"
+          label={m.settings_workspace_language()}
           bind:value={language}
-          options={languages.map((code) => ({ value: code, label: LANGUAGE_NAMES[code] ?? code }))}
+          options={languageOptions(languages)}
           disabled={languageLocked}
-          hint={languageLocked
-            ? "Fixed once the library holds documents, so everything Paperlark writes stays in one language."
-            : "Choose before the first upload: it is fixed once the library holds documents."}
+          hint={languageLocked ? m.settings_workspace_language_locked() : m.settings_workspace_language_hint()}
         />
         <TextArea
-          label="About us"
-          hint="Whose archive this is, e.g. names, address, employer. It helps Paperlark tell your documents' sender from the recipient."
+          label={m.settings_workspace_profile()}
+          hint={m.settings_workspace_profile_hint()}
           rows={4}
           maxlength={4000}
           bind:value={profile}
         />
         <FormActions status={filingNote && !dirty ? filingNote : ""}>
-          <Button type="submit" disabled={saving || !dirty || !name.trim()}>{saving ? "Saving…" : "Save"}</Button>
+          <Button type="submit" disabled={saving || !dirty || !name.trim()}>{saving ? m.common_saving() : m.common_save()}</Button>
         </FormActions>
-      </form>
+      </Form>
     {/if}
-  </SettingsSection>
+  </Section>
 
-  <SettingsSection heading="Users">
+  <Section heading={m.settings_workspace_users()} level={2} spacing="loose">
     <UsersSection />
-  </SettingsSection>
+  </Section>
 </SettingsLayout>
-
-<style>
-  .form { display: grid; gap: 1.25rem; }
-</style>

@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from psycopg import Connection
 
+from paperlark.core.errors import InvalidInput
 from paperlark.jobs import queue
 from paperlark.jobs.kinds import PROCESS_UPLOAD, UPLOAD_PRIORITY
 from paperlark.library import documents
@@ -27,7 +28,7 @@ def move(
     document = documents.get(connection, document_id)
     content = content_by_id(connection, document.content_id)
     if library == "photos" and not formats.is_image(content.format):
-        raise ValueError("The media library takes images only")
+        raise InvalidInput("The media library takes images only", "not_an_image")
     documents.change_library(connection, document_id, library, folder_id)
     run_id = uuid4()
     connection.execute(

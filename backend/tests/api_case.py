@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+from paperlark.api import errors
 from paperlark.api.documents import router as documents_router
 from paperlark.api.access import require_authenticated
 from paperlark.api.folders import router as folders_router
@@ -115,6 +116,7 @@ class ApiTestCase(unittest.TestCase):
         self.models = FakeModelClient()
         self.script()
         self.app = FastAPI()
+        errors.install(self.app)
         self.app.state.pool = self.raw_pool
         self.app.state.tenant_id = self.tenant_id
         self.app.state.models = self.models

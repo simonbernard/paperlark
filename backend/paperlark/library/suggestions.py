@@ -14,13 +14,14 @@ from uuid import UUID, uuid4
 
 from psycopg import Connection
 
+from paperlark.core.errors import InvalidInput, UserError
 from paperlark.library import changes, documents, folders
 
 Row = dict[str, Any]
 
 
-class SuggestionNotFound(LookupError):
-    pass
+class SuggestionNotFound(UserError, LookupError):
+    code = "suggestion_not_found"
 
 
 def replace(
@@ -152,7 +153,7 @@ def dismiss_new_folder(connection: Connection[Row], path: str) -> None:
     changes.lock(connection)
     path = path.strip("/")
     if not folders.valid_path(path):
-        raise ValueError("Invalid folder path")
+        raise InvalidInput("Invalid folder path", "invalid_folder_path")
     connection.execute(
         "INSERT INTO dismissed_folder_paths (path) VALUES (%s) ON CONFLICT DO NOTHING", (path,),
     )

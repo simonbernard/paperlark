@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "svelte-check --tsconfig ./tsconfig.json && vite build",
-    "preview": "vite preview"
+    "i18n": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide",
+    "build": "npm run i18n && svelte-check --tsconfig ./tsconfig.json && vite build",
+    "check": "npm run i18n && svelte-check --tsconfig ./tsconfig.json",
+    "preview": "vite preview",
+    "i18n:lint": "inlang check --project ./project.inlang --source ./src && node scripts/unused-messages.mjs"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^6.0.0",
@@ -16,6 +19,8 @@
     "svelte": "^5.33.0"
   },
   "devDependencies": {
+    "@inlang/cli": "^3.9.1",
+    "@inlang/paraglide-js": "^3.5.1",
     "@sveltejs/vite-plugin-svelte": "^4.0.0",
     "svelte-check": "^4.0.0",
     "typescript": "^5.5.4",

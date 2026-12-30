@@ -98,6 +98,11 @@
   database connection. Other productive routers depend on
   `require_authenticated` and use the authenticated session's tenant;
   login and changing requests require the header `X-Paperlark-Request`.
+- Error responses are `{"detail", "code", "params"}` (`api/errors.py`); the
+  frontend shows its own text in the library's language for `code`, and
+  `detail` is only the English fallback. Raise `ApiError` in routers; errors a
+  user can meet from the domain are `UserError`s (`core/errors.py`, e.g.
+  `InvalidInput`) with a stable `code`, and a new code needs a frontend text.
 - Cover new features with targeted tests. Run database tests only against an
   isolated test database, never against existing user data: `scripts/test.sh`
   starts its own. Tests replace the model with the `FakeModelClient` from

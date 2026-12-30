@@ -1,9 +1,18 @@
 // Each library's folders, shared by the rail, the folder views, and the dialogs.
+import { m } from "../../paraglide/messages";
 import { message, request, send, type Folder, type Library } from "../api";
-import { PHOTOS_ROOT_NAME, ROOT_NAME } from "../shell/navigation";
+import { photosRootName, rootName } from "../shell/navigation";
 
 /** The "Inside" choice for the top level, which the API names with no parent. */
 export const TOP = "top";
+
+/** Why a folder name is not allowed, if it isn't; the server checks the same. */
+export function folderNameError(name: string): string | undefined {
+  const trimmed = name.trim();
+  if (!trimmed) return m.folders_name_required();
+  if (trimmed.includes("/")) return m.folders_name_slash();
+  return undefined;
+}
 
 export type FolderChanges = { name?: string; description?: string | null; parent_id?: string | null };
 
@@ -12,12 +21,16 @@ export class Folders {
   loaded = $state(false);
   error = $state("");
   readonly library: Library;
-  /** What the top of this tree is called, e.g. in breadcrumbs and folder choices. */
-  readonly rootName: string;
+  readonly #rootName: () => string;
 
-  constructor(library: Library, rootName: string) {
+  constructor(library: Library, rootName: () => string) {
     this.library = library;
-    this.rootName = rootName;
+    this.#rootName = rootName;
+  }
+
+  /** What the top of this tree is called, e.g. in breadcrumbs and folder choices. */
+  get rootName(): string {
+    return this.#rootName();
   }
 
   byId(id: string): Folder | undefined {
@@ -29,6 +42,17 @@ export class Folders {
     return this.all.filter((folder) => folder.parent_id === parentId);
   }
 
+  /** The folders above this one, from the top, e.g. for a breadcrumb. */
+  ancestors(id: string): Folder[] {
+    const result: Folder[] = [];
+    for (let parent = this.byId(id)?.parent_id; parent; parent = this.byId(parent)?.parent_id) {
+      const folder = this.byId(parent);
+      if (!folder) break;
+      result.unshift(folder);
+    }
+    return result;
+  }
+
   /** The folder and everything below it. */
   subtree(id: string): string[] {
     return [id, ...this.children(id).flatMap((child) => this.subtree(child.id))];
@@ -38,7 +62,7 @@ export class Folders {
   places(moving?: string): { value: string; label: string }[] {
     const excluded = new Set(moving ? this.subtree(moving) : []);
     return [
-      { value: TOP, label: `${this.rootName} (top level)` },
+      { value: TOP, label: m.folders_top_level({ root: this.rootName }) },
       ...[...this.all]
         .filter((folder) => !excluded.has(folder.id))
         .sort((a, b) => a.path.localeCompare(b.path))
@@ -82,8 +106,8 @@ export class Folders {
   }
 }
 
-export const folders = new Folders("documents", ROOT_NAME);
-export const photoFolders = new Folders("photos", PHOTOS_ROOT_NAME);
+export const folders = new Folders("documents", rootName);
+export const photoFolders = new Folders("photos", photosRootName);
 
 export function folderStore(library: Library): Folders {
   return library === "photos" ? photoFolders : folders;

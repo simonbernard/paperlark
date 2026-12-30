@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { m } from "../../paraglide/messages";
   import { MediaQuery } from "svelte/reactivity";
   import FileText from "@lucide/svelte/icons/file-text";
   import Images from "@lucide/svelte/icons/images";
@@ -22,7 +23,7 @@
   import AccountPage from "../settings/AccountPage.svelte";
   import WorkspacePage from "../settings/WorkspacePage.svelte";
   import FolderRail from "./FolderRail.svelte";
-  import { isPhotoPlace, ROOT_NAME, type Place, type RailPlace } from "./navigation";
+  import { isPhotoPlace, rootName, type Place, type RailPlace } from "./navigation";
   import NotFound from "./NotFound.svelte";
   import { router } from "./router.svelte";
 
@@ -84,10 +85,10 @@
   const openPhotoFolder = $derived(view.kind === "photo-folder" ? photoFolders.byId(view.id) : undefined);
   const target = $derived<UploadTarget>(
     openPhotoFolder ? { library: "photos", folder: openPhotoFolder.path, label: openPhotoFolder.name }
-    : library === "photos" ? { library: "photos", label: "Photos" }
+    : library === "photos" ? { library: "photos", label: m.common_photos() }
     : openFolder ? { library: "documents", folder: openFolder.path, label: openFolder.name }
-    : place.kind === "root" ? { library: "documents", label: ROOT_NAME }
-    : { library: "documents", inbox: true, label: "Inbox" },
+    : place.kind === "root" ? { library: "documents", label: rootName() }
+    : { library: "documents", inbox: true, label: m.common_inbox() },
   );
 
   // Unfinished uploads, from any device, appear in the lists; this keeps them current.
@@ -136,27 +137,27 @@
     <aside
       bind:this={rail}
       class={["rail", { expanded, overlay }]}
-      aria-label="Navigation"
+      aria-label={m.shell_navigation()}
       onpointerenter={pointerEnter}
       onpointerleave={pointerLeave}
       onfocusin={focusIn}
       onfocusout={focusOut}
     >
       <div class="rail-inner">
-        <button class="home" onclick={() => router.go({ kind: "home" })} aria-label="Paperlark home">
-          <Logo compact={!expanded} />
+        <button class="home" onclick={() => router.go({ kind: "home" })} aria-label={m.shell_home()}>
+          <Logo size="sm" compact={!expanded} />
         </button>
-        <div class="library">
-          <SectionHeading text="Library" hidden={!expanded} />
+        <div class="group">
+          <SectionHeading text={m.shell_library()} inset hidden={!expanded} />
           <SegmentedControl
             bind:value={() => library, (picked) => router.go({ kind: picked === "photos" ? "photos" : "home" })}
-            label="Library"
+            label={m.shell_library()}
             orientation="vertical"
             compact={!expanded}
             onPick={(picked) => router.go({ kind: picked === "photos" ? "photos" : "home" })}
             options={[
-              { value: "documents", label: "Documents", icon: FileText },
-              { value: "photos", label: "Photos", icon: Images },
+              { value: "documents", label: m.common_documents(), icon: FileText },
+              { value: "photos", label: m.common_photos(), icon: Images },
             ]}
           />
         </div>
@@ -166,11 +167,11 @@
         {:else}
           <FolderRail folders={photoFolders} place={photosRailPlace} onGo={goPhotos} inbox={false} {expanded} onNewFolder={newFolder} />
         {/if}
-        <div class="account">
-          <SectionHeading text="Settings" hidden={!expanded} />
+        <div class="group">
+          <SectionHeading text={m.shell_settings()} inset hidden={!expanded} />
           <ul class="account-list">
-            <NavItem label="Account" icon={CircleUser} compact={!expanded} active={view.kind === "account"} onclick={() => router.go({ kind: "account" })} />
-            <NavItem label="Workspace" icon={Settings} compact={!expanded} active={view.kind === "workspace"} onclick={() => router.go({ kind: "workspace" })} />
+            <NavItem label={m.shell_account()} icon={CircleUser} compact={!expanded} active={view.kind === "account"} onclick={() => router.go({ kind: "account" })} />
+            <NavItem label={m.shell_workspace()} icon={Settings} compact={!expanded} active={view.kind === "workspace"} onclick={() => router.go({ kind: "workspace" })} />
           </ul>
         </div>
       </div>
@@ -192,9 +193,9 @@
     {:else if view.kind === "workspace"}
       <WorkspacePage />
     {:else if view.kind === "missing"}
-      <NotFound onHome={() => router.go({ kind: "root" })} />
+      <NotFound onHome={() => router.go({ kind: "root" })} onDocuments={() => router.go({ kind: "home" })} />
     {:else if view.kind === "home"}
-      <DocumentsHome onUpload={() => uploads.pick({ library: "documents", inbox: true, label: "Inbox" })} onSearch={(q) => search(q)} />
+      <DocumentsHome onUpload={() => uploads.pick({ library: "documents", inbox: true, label: m.common_inbox() })} onSearch={(q) => search(q)} />
     {:else if view.kind === "search"}
       <SearchView {view} pane={router.pane} onSearch={(next) => router.go(next)} onClear={() => router.go({ kind: "home" })} onPane={(next, replace) => router.show(next, replace)} />
     {:else}
@@ -229,13 +230,14 @@
     display: grid;
     grid-template-columns: var(--rail-collapsed) 1fr;
   }
-  .rail-slot { position: relative; z-index: 20; }
+  .rail-slot { position: relative; z-index: var(--z-rail); }
   .rail {
     position: absolute;
     inset: 0 auto 0 0;
     width: var(--rail-collapsed);
     overflow: hidden;
-    transition: width .2s ease, box-shadow .2s ease, border-radius .2s ease;
+    transition: width var(--duration-medium) var(--ease), box-shadow var(--duration-medium) var(--ease),
+      border-radius var(--duration-medium) var(--ease);
   }
   .shell.wide { grid-template-columns: var(--rail-expanded) 1fr; }
   .rail.expanded { width: var(--rail-expanded); }
@@ -263,13 +265,8 @@
     background: none;
     color: inherit;
     cursor: pointer;
-    --type-brand: 1.35rem;
   }
-  .home :global(.mark) { width: 2rem; height: 2rem; }
-  .home:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-  .library { display: flex; flex-direction: column; }
-  .account { display: flex; flex-direction: column; }
-  .account-list { margin: 0; padding: 0; list-style: none; }
+  .group { display: flex; flex-direction: column; }
   .main {
     min-width: 0;
     min-height: 0;
@@ -279,8 +276,5 @@
     background: var(--color-surface);
     box-shadow: var(--shadow-lg);
   }
-  @media (forced-colors: active) {
-    .home:focus-visible { outline: 2px solid; }
-    .rail.overlay { outline: 1px solid; }
-  }
+  @media (forced-colors: active) { .rail.overlay { outline: 1px solid; } }
 </style>
