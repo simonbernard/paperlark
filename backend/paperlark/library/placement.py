@@ -46,6 +46,8 @@ class Placement:
     folder_path: str | None = None
     inbox: bool = False
     taken_on: date | None = None
+    # Photos from the inbox go into the date folder of the day they were taken.
+    into_date_folder: bool = False
 
 
 def base_name(filename: str) -> str:
@@ -89,13 +91,15 @@ def decide_document(input: PlacementInput) -> Placement:
 def decide_photo(input: PlacementInput) -> Placement:
     """Photos keep the name they were uploaded with, also from the inbox.
 
-    They lie in the folder the user named, or else in the date folder of the
-    day they were taken; a date folder the user named sets that month.
+    They lie in the folder the user named; from the inbox, in the date folder of
+    the day they were taken; otherwise in the root, like documents. A date
+    folder the user named sets that month.
     """
     day = taken_on(input)
     return known(input) or Placement(
         "create", "photos", base_name(input.original_filename), input.folder_path,
         taken_on=day if input.folder_path is None else documents.day_in(input.folder_path, day),
+        into_date_folder=input.inbox and input.folder_path is None,
     )
 
 

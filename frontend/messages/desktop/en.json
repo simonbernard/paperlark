@@ -1,5 +1,155 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
-  "desktop_not_connected": "Not connected to a Paperlark server yet.",
-  "desktop_version": "Version {version}"
+  "desktop_loading": "Loading",
+  "desktop_sign_in_title": "Connect this computer",
+  "desktop_sign_in_lead": "Sign in to your Paperlark server. This computer then appears among your signed-in devices on the Account page.",
+  "desktop_server": "Server",
+  "desktop_server_placeholder": "paperlark.example.com",
+  "desktop_server_hint": "The address you open Paperlark at in the browser.",
+  "desktop_server_missing": "Enter the server's address.",
+  "desktop_offline": "The server can't be reached right now. You stay signed in.",
+  "desktop_sign_out": "Sign out",
+  "desktop_signing_out": "Signing out…",
+  "desktop_signed_out_locally": "Signed out on this computer, but the server couldn't be reached. Remove this device on the Account page to end its session there.",
+  "desktop_error_not_paperlark": "There is no Paperlark server at this address.",
+  "desktop_error_invalid_server_url": "That is not a server address.",
+  "desktop_error_insecure_server_url": "Use an https:// address, or your password would cross the network unencrypted. Plain http:// is only allowed for this computer.",
+  "desktop_error_keychain_failed": "Paperlark can't keep the sign-in because the system's credential store isn't available.",
+  "desktop_error_storage_failed": "The app's settings could not be saved.",
+  "desktop_nav_status": "Status",
+  "desktop_nav_folders": "Folders",
+  "desktop_nav_search": "Search",
+  "desktop_nav_account": "Account",
+  "desktop_nav_general": "General",
+  "desktop_autostart": "Start when you sign in to this computer",
+  "desktop_autostart_hint": "Paperlark then waits in the menu bar or tray without opening a window.",
+  "desktop_autostart_failed": "Starting at sign-in could not be changed.",
+  "desktop_tray_signed_in": "Signed in as {email}",
+  "desktop_tray_signed_out": "Not signed in",
+  "desktop_tray_open": "Open Paperlark",
+  "desktop_tray_browser": "Open in browser",
+  "desktop_tray_quit": "Quit Paperlark",
+  "desktop_search_label": "Search query",
+  "desktop_search_placeholder_documents": "Search documents",
+  "desktop_search_placeholder_photos": "Search photos",
+  "desktop_search_library": "Search in",
+  "desktop_search_documents": "Documents",
+  "desktop_search_photos": "Photos",
+  "desktop_search_signed_out": "Sign in to Paperlark to search your library.",
+  "desktop_search_open_in_browser": "Open in browser",
+  "desktop_search_choose": "Choose",
+  "desktop_search_switch_library": "Documents / Photos",
+  "desktop_search_close": "Close",
+  "desktop_tray_search": "Search…",
+  "desktop_shortcut": "Shortcut for quick search",
+  "desktop_shortcut_press": "Press the new shortcut…",
+  "desktop_shortcut_reset": "Back to {shortcut}",
+  "desktop_shortcut_unregistered": "This shortcut doesn't work right now: another app uses it, or this system offers no global shortcuts. Choose another one, or bind a shortcut in your system settings to the command “paperlark --search”.",
+  "desktop_shortcut_hint": "Click the field and press the new combination. Esc keeps the current one. The shortcut opens quick search from any app.",
+  "desktop_key_space": "Space",
+  "desktop_error_invalid_shortcut": "That shortcut isn't possible. Combine a key with Ctrl, Alt, Shift, or ⌘/Windows.",
+  "desktop_error_shortcut_unavailable": "That shortcut is taken by another app or the system. Choose another one.",
+  "desktop_error_open_failed": "The browser could not be opened.",
+  "desktop_preview_label": "Preview of {name}",
+  "desktop_preview_none": "No preview",
+  "desktop_search_submit": "Search",
+  "desktop_photo_info_failed": "Details could not be loaded.",
+  "desktop_folders_lead": "Choose one local folder each for documents and for photos. Paperlark brings your library there right away and keeps it up to date.",
+  "desktop_folders_none": "No folder chosen yet.",
+  "desktop_folders_choose": "Choose folder…",
+  "desktop_folders_change": "Choose another folder…",
+  "desktop_folders_remove": "Stop syncing",
+  "desktop_folders_checking": "Checking the folder…",
+  "desktop_folders_pick_documents": "Folder for documents",
+  "desktop_folders_pick_photos": "Folder for photos",
+  "desktop_folders_hint_documents": "Your folders appear here as directories. A document in several folders still takes up space only once. New files you drop in here are uploaded.",
+  "desktop_folders_hint_photos": "Your media library: date folders like 2025/2025-07 and your own photo folders.",
+  "desktop_error_folder_missing": "This folder doesn't exist anymore.",
+  "desktop_error_folder_not_writable": "Paperlark can't write to this folder.",
+  "desktop_error_folder_nested": "The folders for documents and photos can't be inside each other. Choose two separate folders.",
+  "desktop_error_folder_on_network": "This folder is on a network drive, where changes can't be noticed reliably. Choose a folder on this computer.",
+  "desktop_error_folder_in_cloud": "{service} already syncs this folder, and two sync services would get in each other's way. Choose a folder outside it.",
+  "desktop_error_folder_no_hard_links": "This drive doesn't support hard links, which Paperlark needs to keep a document in several folders. Choose a folder on another drive.",
+  "desktop_error_folder_not_empty": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "This folder already holds a file that Paperlark doesn't know. Choose an empty folder. Upload existing files in the web interface.",
+        "countPlural=other": "This folder already holds {count} files that Paperlark doesn't know. Choose an empty folder. Upload existing files in the web interface."
+      }
+    }
+  ],
+  "desktop_sync_off": "No folder chosen. Choose it under “Folders”.",
+  "desktop_sync_ready": "Synchronizing shortly…",
+  "desktop_sync_starting": "Getting ready…",
+  "desktop_sync_running": [
+    {
+      "declarations": [
+        "input total",
+        "local totalPlural = total: plural"
+      ],
+      "selectors": [
+        "totalPlural"
+      ],
+      "match": {
+        "totalPlural=one": "{done} of one document",
+        "totalPlural=other": "{done} of {total} documents"
+      }
+    }
+  ],
+  "desktop_sync_synced": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "One document, up to date. Last checked at {time}.",
+        "countPlural=other": "{count} documents, up to date. Last checked at {time}."
+      }
+    }
+  ],
+  "desktop_sync_skipped": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Something Paperlark doesn't know is in the way in one place. Paperlark leaves it untouched and keeps trying: {paths}",
+        "countPlural=other": "Something Paperlark doesn't know is in the way in {count} places. Paperlark leaves it untouched and keeps trying: {paths}"
+      }
+    }
+  ],
+  "desktop_sync_mirror_note": "For now the local folder mirrors the library. What you change there is uploaded only with a later version.",
+  "desktop_error_local_file_failed": "A file could not be written on this computer, for example because the disk is full.",
+  "desktop_error_download_damaged": "A download arrived damaged. Please try again.",
+  "desktop_sync_offline": "The server can't be reached right now. Paperlark keeps trying.",
+  "desktop_sync_failed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "One document could not be brought over yet. Paperlark keeps trying: {names}",
+        "countPlural=other": "{count} documents could not be brought over yet. Paperlark keeps trying: {names}"
+      }
+    }
+  ]
 }

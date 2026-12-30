@@ -23,6 +23,8 @@ The following target picture includes features that are not implemented yet:
 - [docs/PIPELINE.md](docs/PIPELINE.md): what happens to an uploaded file, as
   readable pseudocode – intake, the document and photo pipelines, moving
   between libraries, folder matching, cleanup.
+- [docs/SYNC.md](docs/SYNC.md): how the desktop app synchronizes its folders,
+  as readable pseudocode (planned).
 - [backend/AGENTS.md](backend/AGENTS.md): conventions for working on the backend.
 
 ## Quick start (development)
@@ -109,7 +111,7 @@ docker compose exec app python -m paperlark.users reset-password alice@example.c
 Browser sessions expire after 30 days. The **Account** page changes your
 password, which ends your other sessions, lists and revokes your sessions, and
 signs you out. Five failed login attempts temporarily lock that account for
-15 minutes. A future sync client can request a device session by posting
+15 minutes. The desktop app (and any other sync client) requests a device session by posting
 `{"email":"alice@example.com","password":"...","kind":"device","label":"Laptop"}`
 to `/api/auth/login` with `X-Paperlark-Request: 1`. It must store the returned
 token in the OS credential store and send it as `Authorization: Bearer <token>`;
@@ -166,7 +168,7 @@ How files are received, analyzed, filed, and moved is described in
 | `GET /api/suggestions/new-folders`, `POST …/accept`, `POST …/dismiss` | Accept or dismiss suggested new folders |
 | `GET /api/media?after=…`, `GET /api/media/months` | Photos newest first, months of the timeline |
 | `POST /api/search` | Search with one query (`{"q": …}`); returns the plan it was read into (filters, words, meaning) with results and passages. `mode`: `auto` (model for natural language), `rules` (at once without the model; `refine` says whether `auto` would differ), `plan` (run an edited `plan`); optionally `library`, `folder_id`, `inbox`, `deleted` (search the trash), `limit`, `offset` |
-| `GET /api/snapshot`, `GET /api/changes?since=…` | Initial state and change feed for a future sync client |
+| `GET /api/snapshot`, `GET /api/changes?since=…`, `POST /api/sync/details` | Initial state, change feed, and the current rows of what a page of changes named, for the desktop app |
 | `GET`/`PUT /api/settings` | Tenant name, language, and description of the owner |
 | `GET`/`POST /api/auth/setup` | Whether the first-visit setup is open; create the first user |
 | `POST /api/auth/invitations/lookup`, `…/accept` | Read and accept an invitation |
@@ -215,8 +217,20 @@ workflow (see [Desktop app](#desktop-app)).
 The app for macOS, Windows, and Linux lives in `desktop/` (Tauri 2: Rust core
 in `desktop/src-tauri/`, Svelte interface sharing components, styles, and
 messages with `frontend/`; design in [ARCHITECTURE.md](docs/ARCHITECTURE.md),
-section 6.7). So far it is a scaffold: a status window and the hard-link
-check the folder setup will use. It needs Node 22+ and Rust
+section 6.7). So far it signs in to a server as a device (it then appears on
+the Account page; signing out there or in the app ends the session), keeps
+the token in the system's credential store, and lives in the menu bar or tray:
+closing the window keeps it running, Quit in the tray menu ends it, and it can
+start when you sign in to the computer. Quick search opens with Alt+Space
+(changeable under Search) or `paperlark --search`; Tab switches between
+documents and photos, Enter opens the result in the web interface until
+folders sync. Under Folders you choose a local folder each for documents and
+photos; the app then brings the library into them right away (one file per
+document, hard links for further folders, progress under Status), and from
+then on applies the server's changes every 10 seconds. Uploading local changes comes next. Plain `http://` is accepted only for this computer, e.g.
+`http://localhost:8080` for the development stack. On macOS, every rebuild
+during development is a new program to the Keychain, which may ask once to
+allow access to the saved sign-in. It needs Node 22+ and Rust
 ([rustup](https://rustup.rs)); on Linux also the WebKitGTK libraries listed in
 [`.github/workflows/desktop.yml`](.github/workflows/desktop.yml).
 

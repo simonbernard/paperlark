@@ -34,7 +34,6 @@
   "error_invalid_folder_path": "Dieser Ordnerpfad ist ungültig.",
   "error_invalid_file_name": "Gib einen Dateinamen mit höchstens 255 Zeichen und ohne „/“ ein.",
   "error_already_in_library": "Das Dokument ist bereits in dieser Bibliothek.",
-  "error_photo_needs_folder": "Ein Foto liegt immer in einem Ordner. Verschieb es oder lösch es.",
   "error_not_a_photo_folder": "Das ist kein Fotoordner.",
   "error_not_an_image": "In Fotos kommen nur Bilder.",
   "error_revision_conflict": "Das Dokument hat sich inzwischen geändert. Lade neu und versuch es noch einmal.",

@@ -10,10 +10,10 @@
   import Trash from "@lucide/svelte/icons/trash-2";
   import X from "@lucide/svelte/icons/x";
   import { m } from "../../paraglide/messages";
-  import { message, previewKind, request, send, type DocumentDetail, type Fact, type PageText, type Suggestion } from "../api";
+  import { message, previewKind, request, send, type DocumentDetail, type PageText, type Suggestion } from "../api";
   import { folderStore as storeOf, TOP } from "../folders/folders.svelte";
+  import { factLabel, factValue } from "../facts";
   import { formatBytes, formatDate } from "../format";
-  import { locale } from "../i18n.svelte";
   import Alert from "../ui/Alert.svelte";
   import Button from "../ui/Button.svelte";
   import Chip from "../ui/Chip.svelte";
@@ -140,16 +140,6 @@
     if (!here) return;
     await act(`/folders/${here.folder_id}?keep=true`, "DELETE");
     if (!error) onClose();
-  }
-
-  // The labels follow the interface's language; the values are in the library's.
-  function factLabel(fact: Fact): string {
-    return fact.labels[locale()];
-  }
-
-  function factValue(fact: Fact): string {
-    if (fact.value_type === "date" && /^\d{4}-\d{2}-\d{2}$/.test(fact.value)) return formatDate(fact.value, "long");
-    return fact.value;
   }
 
   function where(path: string | null): string {

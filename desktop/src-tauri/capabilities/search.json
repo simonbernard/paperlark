@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "search",
+  "description": "The quick search palette: events and its own commands only.",
+  "windows": [
+    "search"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

@@ -37,8 +37,9 @@ WHEN the user uploads a file:
                       (Documents and Photos each have their own folders),
                   or into the "Inbox":
                       for documents, Paperlark should name and file them,
-                  or nothing: documents then sit loose in the root,
-                              photos go to the date folder of the month they were taken
+                      for photos, it should put them in the date folder of the
+                      month they were taken,
+                  or nothing: they then sit loose in the root
         OR a new version of a known document
             – with the revision the user last saw
             – the document's name and folders then stay as they are
@@ -420,9 +421,11 @@ OTHERWISE new photo:
             into that folder
             IF the folder has meanwhile been deleted: the step fails permanently
             IF the folder is a date folder: the capture day is set to its month
-        OTHERWISE (also from the Inbox):
+        OTHERWISE IF from the Inbox (the web interface sends photos so):
             into the date folder of the capture day, e.g. "2024/2024-08";
             if missing, it is created (the only folder an upload creates)
+        OTHERWISE:
+            into the root of the media library, like a document without a folder
 
     IF the name is already taken at that location:
         append " (2)", " (3)" … before the extension

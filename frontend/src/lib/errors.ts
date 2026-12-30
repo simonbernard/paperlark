@@ -38,7 +38,6 @@ const MESSAGES: Record<string, (params: Params) => string> = {
   invalid_folder_path: m.error_invalid_folder_path,
   invalid_file_name: m.error_invalid_file_name,
   already_in_library: m.error_already_in_library,
-  photo_needs_folder: m.error_photo_needs_folder,
   not_a_photo_folder: m.error_not_a_photo_folder,
   not_an_image: m.error_not_an_image,
   revision_conflict: m.error_revision_conflict,

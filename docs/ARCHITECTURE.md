@@ -206,8 +206,7 @@ this, however.
 The user's folders and the assignment of documents to them live in the
 database. The hash archive does not reflect this structure. A document has no
 single primary location but any number of memberships in folders; a photo
-lives in at most one photo folder, otherwise in its date folder of the media
-library. The app's local folder is a projection of this model: each
+lives in at most one photo folder of the media library, otherwise in its root. The app's local folder is a projection of this model: each
 membership is a file name there, and several names of the same document are
 hard links to one file. Section 6 describes folders, memberships, media
 library, and the synchronization contract.
@@ -450,13 +449,16 @@ predefined taxonomy.
 ### 6.3 Media library
 
 The media library has its own folder tree (`folders.library = 'photos'`).
-A photo always lives in exactly one photo folder: the one the user chose on
-upload or later, otherwise the date folder `YYYY/YYYY-MM/` of its capture
-time, which registration creates when needed. Date folders are normal folders
-that the user can also create empty. Paperlark never sorts photos itself.
-Taking out is not possible, only moving or deleting; if their folder is
-deleted, the photos go to the trash like documents and, on restore, into their
-date folder. For the capture time these sources apply in this order: capture
+A photo lives in at most one photo folder: the one the user chose on upload
+or later, or, if it came through the inbox, the date folder `YYYY/YYYY-MM/` of
+its capture time, which registration creates when needed; otherwise it lies in
+the root, like a document without a folder. The web interface uploads photos
+through the inbox, so they are dated at once; a photo dropped into the root of
+the desktop app's photos folder stays there. Date folders are normal folders
+that the user can also create empty. Paperlark never sorts photos itself
+beyond that. Taken out of its folder, a photo lies in the root; if its folder
+is deleted, the photos go to the trash like documents and, on restore, into
+their date folder. For the capture time these sources apply in this order: capture
 date from the image metadata (EXIF, for PNG also eXIf, text, and XMP data),
 otherwise the file's modification date, which the client provides on upload
 in its local time (sync app and browser know it), otherwise the receipt date.
@@ -494,13 +496,28 @@ A document in three folders thus takes up storage only once, and there is no
 "original" and no "shortcut": all names are equivalent. Changes made through
 one name are visible through all; a file disappears only with its last name.
 
-During setup the app checks that hard links work in the chosen folder and that
-it is not inside a cloud sync folder (Dropbox, OneDrive, iCloud, and similar);
-otherwise it rejects it. The document ID is additionally stored in the file's
-metadata (extended attributes or Alternate Data Stream) so that the app
-recognizes documents even after moving, restoring, or recreating them.
-The app performs automatic changes locally; it does not treat its own
-operations as user actions again.
+During setup the app checks that hard links work in the chosen folder, that
+it is not inside a cloud sync folder (Dropbox, OneDrive, iCloud, and similar)
+or on a network share, where file system events are unreliable, and that it
+is empty or holds only files synchronized before (with a document ID, e.g.
+after reinstalling); otherwise it rejects it. The document ID is additionally
+stored in the file's metadata (extended attributes or Alternate Data Stream)
+so that the app recognizes documents even after moving, restoring, or
+recreating them. The app performs automatic changes locally; it does not
+treat its own operations as user actions again. It ignores system and
+temporary files (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `~$` lock files,
+`*.tmp`, `*.part`, names starting with a dot).
+
+Both folders hold a visible inbox folder named in the library's language
+("Eingang", "Inbox"); it stands for the server's inbox flag, not for a folder.
+In the photos folder a photo dropped there goes into its date folder; one
+dropped into the root stays there, like a document. Folders are synchronized before files, parents before children: a
+file is uploaded into a folder or filed there only once the server knows the
+folder. Renaming a directory is one change of the folder, not a move of each
+file in it, and deleting a directory with its files is one deletion of the
+folder, not a deletion of each file.
+
+How the app implements this table is described in [SYNC.md](SYNC.md).
 
 | User action (in any folder) | Handling |
 |---|---|
@@ -517,9 +534,12 @@ operations as user actions again.
 | Copy a file | Same name and same content: the same document, the copy becomes a hard link and manual member of the target folder. Different name (such as "Copy"): a new, independent document; the server still stores the bytes only once. |
 | Create a folder | The folder pipeline fills it with matching documents. |
 | Rename a folder | The same folder with a new definition; manual members remain, automatic ones are matched again. |
-| Delete a folder | The folder and its memberships are dropped; documents without another folder go to the trash. If this affects many documents, the app asks first. |
+| Delete a folder | The folder and its memberships are dropped; documents without another folder go to the trash. The app does not ask first: the server's trash keeps everything without a time limit. |
 | Change the same file on two devices before syncing | The version that reached the server last wins; the other is lost because there is no version history. |
 | Folder not reachable, app was not running | Missing files never count as deleted; only deletions observed by the running app count. |
+| A file the server rejects (format not supported, too large) | It stays where it is and is listed under Status as not supported; it is not uploaded again until it changes. |
+| A document is deleted on the server (web interface, another device) | Its names are removed locally; it can be restored from the server's trash. |
+| Events were lost (the system reported an overflow or dropped events) | The app scans the affected folders again. Files missing in any scan count as not deleted and are restored; only a deletion the app received an event for, and confirmed right away, counts. |
 
 Quick search opens via a configurable global keyboard shortcut, combines full
 text, semantic search, and feature filters, and opens results directly from
@@ -622,12 +642,34 @@ One codebase in `desktop/` builds the app for macOS, Windows, and Linux with
 [Tauri 2](https://tauri.app): a Rust core does synchronization, a Svelte
 interface shares components, styles, and Paraglide messages with `frontend/`
 (npm workspaces at the repository root; the alias `$frontend` points to
-`frontend/src`; app-only texts in the message area `frontend/messages/desktop/`,
-so both use one Paraglide runtime). The scaffold exists: a status window, the
-`platform` crate with the hard-link check, and CI builds for all three
-systems. Everything else in this section is still planned.
+`frontend/src`; app-only texts in the message area `frontend/messages/desktop/`.
+The app compiles all messages into its own `desktop/src/paraglide/` and a Vite
+plugin sends the shared components' message imports there, so checks and
+builds of the web interface never touch a running app). The app speaks the
+library's language and remembers it in `settings.json`, so it starts in it,
+also offline and on the sign-in screen after signing out. Implemented so far: signing in as a
+device and out again (`crates/sync`: server address and API client;
+`src/account.rs`: address and email in the app's config directory, token in
+the credential store; `src/commands.rs`), the tray icon with its menu
+(`src/tray.rs`; the interface sends the texts), closing to the tray and the
+Dock icon only while the window is open (`src/window.rs`), a single
+instance, autostart (started with `--hidden`, in the tray only), the window
+with its five sections (Status, Folders, Search, Account, General; Folders and
+Status wait for sync), quick search (`src/palette.rs`, `src/shortcut.rs`,
+`desktop/src/lib/Palette.svelte`; until folders sync, Enter opens a result in
+the web interface), choosing the two sync folders with the checks of
+[SYNC.md](SYNC.md), section 2 (`crates/sync/src/setup.rs`; cloud folders,
+network shares, and the document ID in a file's metadata in the `platform`
+crate), the first sync from the server into the chosen folders (`first_sync.rs`,
+the base in `state.rs`, started as soon as a folder is chosen), the server's later changes
+every 10 seconds (`pull.rs`, with `POST /api/sync/details`), and CI builds for
+all three systems. Changes made on this computer are not uploaded yet. The palette and the web interface share the
+plan chips and passages (`frontend/src/lib/search/plan.ts`); search requests
+and photo thumbnails (`preview://<document id>`) go through the core, so the
+token never reaches a web view. Everything else in this
+section is still planned.
 
-- `src-tauri/crates/sync` (planned): API client, local state database (SQLite per
+- `src-tauri/crates/sync`: API client (implemented); planned: local state database (SQLite per
   synchronized folder: documents, revisions, hashes, names with file
   identity, folders, last change ID, queue of pending operations), and the
   reconciler. It does not depend on Tauri and is tested with an in-memory file
@@ -648,22 +690,43 @@ decides per file by the table in section 6.4; it is state-based, not a replay
 of events. The app's own operations update the last synchronized state in the
 same step, so their file system events compare equal and change nothing.
 
+The app has three surfaces, all in the web interface's style (same tokens,
+fonts, and components, opaque everywhere):
+
+- **Tray / menu bar icon:** sync state (up to date, uploading n files,
+  offline, error), Search, Open Paperlark, Open in browser, Pause sync, Quit.
+  On macOS the app shows a Dock icon only while its window is open. GNOME
+  shows no tray without an extension, so starting the app again opens the
+  window.
+- **App window:** status and settings only – sync state and recent
+  activity, the two folders (change, pause), the search shortcut, account
+  (server, email, sign out), autostart, language, updates. Creating folders,
+  filing documents, and suggestions stay in the web interface and the file
+  manager.
+- **Quick search palette** (below).
+
+Onboarding: sign in, choose the documents folder (checked for hard links and
+cloud sync folders), choose the photos folder or skip it, see how much will
+be downloaded, and learn the shortcut. The app suggests no locations; the
+user picks both folders.
+
 The quick search palette is a frameless window that opens via the global
-shortcut (default Alt+Space) or the tray and closes on Escape or losing
-focus. A selector chooses documents or photos (`library`). While typing it
+shortcut (default Alt+Space, configurable) or the tray and closes on Escape or losing
+focus. A selector chooses documents or photos (`library`), Tab switches. While typing it
 searches with `mode=rules`; Enter, or a response with `refine`, runs `auto`.
-The plan appears as chips as in the web interface. Enter opens a result from
-the local folder, Cmd/Ctrl+Enter reveals it there; photos appear as
-thumbnails from `/preview`. Search runs only on the server: without a
+The plan appears as chips as in the web interface. Results are a list with
+file name, folders, and the matching passage; photos appear as a grid of
+thumbnails from `/preview`. Enter opens a result from
+the local folder, Cmd/Ctrl+Enter reveals it there. Search runs only on the server: without a
 connection the palette says so, there is no local index. On Linux under
 Wayland, global shortcuts need the desktop portal (KDE, GNOME 48 and later);
 elsewhere the user binds a system shortcut to `paperlark --search`.
 
-The server still needs for the app: details of many documents and folders per
-request for a page of the change feed, a check by SHA-256 before an upload so
-copies do not transfer bytes again, an `Idempotency-Key` for repeated
-changing requests (section 3), and an endpoint for every action in
-section 6.4 (such as correcting the capture date when moving a photo).
+How a round of the sync compares disk, base, and server, in which order it
+changes folders and files, and how it notices lost file system events is
+described in [SYNC.md](SYNC.md). The server still needs for it: registering
+an upload by its SHA-256 so copies do not transfer bytes again, and an
+`Idempotency-Key` for repeated changing requests (section 3).
 
 GitHub Actions builds the app on every change for all three systems
 (macOS universal `.dmg`, Windows installer, Linux AppImage and `.deb`). Builds

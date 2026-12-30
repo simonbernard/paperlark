@@ -96,6 +96,7 @@ class RegisterStep(Step[PlacementInput, Placement]):
             document = documents.create(
                 connection, content.id, output.library, output.filename,
                 inbox=output.inbox, taken_on=output.taken_on, folder_id=folder_id,
+                into_date_folder=output.into_date_folder,
             )
         connection.execute(
             "UPDATE uploads SET document_id = %s, updated_at = now() WHERE id = %s",

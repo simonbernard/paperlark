@@ -4,12 +4,10 @@
   import { untrack } from "svelte";
   import { m } from "../../paraglide/messages";
   import {
-    message, send, type Library, type SearchFilter, type SearchPassage, type SearchPlan, type SearchResponse,
-    type SearchResult,
+    message, send, type Library, type SearchFilter, type SearchPlan, type SearchResponse, type SearchResult,
   } from "../api";
-  import { documentTypeName } from "../documentTypes";
-  import { formatDate } from "../format";
   import PhotoGrid from "../photos/PhotoGrid.svelte";
+  import { filterLabel, interpretedLabel, NOTICES, passageSegments, planChips, withFilter, type PlanChip } from "../search/plan";
   import Alert from "../ui/Alert.svelte";
   import Button from "../ui/Button.svelte";
   import Chip from "../ui/Chip.svelte";
@@ -45,10 +43,6 @@
   let { q, library = "documents", folder, inbox = false, deleted = false, scopeName, selected, onSelect, changes = 0, onEverywhere, viewing = $bindable(null) }: Props = $props();
 
   const PAGE = 20;
-  const NOTICES = {
-    planner_failed: m.search_notice_planner_failed,
-    embedding_failed: m.search_notice_embedding_failed,
-  };
 
   let response = $state<SearchResponse | null>(null);
   let results = $state<SearchResult[]>([]);
@@ -115,86 +109,11 @@
     void run({ mode: "plan", plan: response.plan, offset: response.next_offset }, true);
   }
 
-  function without<T>(items: T[], index: number): T[] {
-    return items.filter((_, position) => position !== index);
-  }
-
-  type PlanChip = { label: string; remove: (plan: SearchPlan) => SearchPlan };
-
-  function same(a: SearchFilter, b: SearchFilter): boolean {
-    return JSON.stringify(a) === JSON.stringify(b);
-  }
-
-  // A removed filter stays on offer, so it can be added again.
-  function unapply(plan: SearchPlan, index: number): SearchPlan {
-    const filter = plan.filters[index];
-    const suggested = plan.suggested.some((item) => same(item, filter)) ? plan.suggested : [filter, ...plan.suggested].slice(0, 6);
-    return { ...plan, filters: without(plan.filters, index), suggested };
-  }
-
   function apply(filter: SearchFilter) {
-    if (!response) return;
-    const plan = response.plan;
-    rerun({ ...plan, filters: [...plan.filters, filter], suggested: plan.suggested.filter((item) => !same(item, filter)) });
+    if (response) rerun(withFilter(response.plan, filter));
   }
 
-  function words(key: string): string {
-    const text = key.replace(/_/g, " ");
-    return text.charAt(0).toUpperCase() + text.slice(1);
-  }
-
-  function range(min: string | null, max: string | null, format: (value: string) => string = String): string {
-    if (min !== null && max !== null) return min === max ? format(min) : `${format(min)} – ${format(max)}`;
-    return min !== null ? m.search_range_from({ value: format(min) }) : m.search_range_until({ value: format(max as string) });
-  }
-
-  function filterLabel(filter: SearchFilter): string {
-    switch (filter.kind) {
-      case "text": return `${words(filter.key)}: ${filter.value}`;
-      case "date_attribute": return `${words(filter.key)}: ${range(filter.min, filter.max, formatDate)}`;
-      case "number": return `${words(filter.key)}: ${range(filter.min, filter.max)}`;
-      case "document_type": return m.search_filter_type({ types: filter.values.map(documentTypeName).join(", ") });
-      case "tag": return m.search_filter_tag({ tag: filter.value });
-      case "folder": return m.search_filter_in({ path: filter.path || m.search_filter_folder() });
-      case "library": return filter.value === "photos" ? m.search_filter_photos_only() : m.search_filter_documents_only();
-      case "date": return m.search_filter_date({ range: range(filter.min, filter.max, formatDate) });
-    }
-  }
-
-  // Everything the plan does, each removable on its own. Two chips can read the same, e.g. a
-  // date filter and a fact named "date", so the list is keyed by position.
-  const chips = $derived.by<PlanChip[]>(() => {
-    const plan = response?.plan;
-    if (!plan) return [];
-    return [
-      ...plan.filters.map((filter, index) => ({
-        label: filterLabel(filter), remove: (p: SearchPlan) => unapply(p, index),
-      })),
-      ...plan.exact.map((phrase, index) => ({
-        label: `“${phrase}”`, remove: (p: SearchPlan) => ({ ...p, exact: without(p.exact, index) }),
-      })),
-      // Words and meaning are two ways of searching for the same thing, so they are one chip.
-      ...(plan.text || plan.semantic ? [{
-        label: plan.semantic || plan.text, remove: (p: SearchPlan) => ({ ...p, text: "", semantic: "" }),
-      }] : []),
-      ...(plan.sort !== "relevance" ? [{
-        label: plan.sort === "newest" ? m.search_sort_newest() : m.search_sort_oldest(),
-        remove: (p: SearchPlan) => ({ ...p, sort: "relevance" as const }),
-      }] : []),
-    ];
-  });
-
-  function segments(passage: SearchPassage): { text: string; mark: boolean }[] {
-    const parts = [];
-    let at = 0;
-    for (const [start, end] of passage.highlights) {
-      if (start > at) parts.push({ text: passage.text.slice(at, start), mark: false });
-      parts.push({ text: passage.text.slice(start, end), mark: true });
-      at = end;
-    }
-    if (at < passage.text.length) parts.push({ text: passage.text.slice(at), mark: false });
-    return parts;
-  }
+  const chips = $derived<PlanChip[]>(response ? planChips(response.plan) : []);
 </script>
 
 <div class="search-results">
@@ -207,7 +126,7 @@
       <section class="plan" aria-label={m.search_plan_label()}>
         <span class="plan-label">
           {#if response.interpreted_by === "model"}<Sparkles size={15} aria-hidden="true" />{/if}
-          {response.interpreted_by === "model" ? m.search_understood_as() : response.interpreted_by === "rules" ? m.search_searching_for() : m.search_your_search()}
+          {interpretedLabel(response)}
         </span>
         {#each chips as chip, index (index)}
           <Chip size="md" removeLabel={m.search_remove({ label: chip.label })} disabled={loading} onRemove={() => response && rerun(chip.remove(response.plan))}>
@@ -270,7 +189,7 @@
                   {/if}
                   {#if result.passage}
                     <span class="passage">
-                      {#each segments(result.passage) as part, at (at)}{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
+                      {#each passageSegments(result.passage) as part, at (at)}{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
                     </span>
                   {/if}
                 </ListRow>

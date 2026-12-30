@@ -129,9 +129,11 @@ def names_in_folder(connection: Connection[Row], folder_id: UUID, exclude: UUID)
     return {row["name"] for row in rows}
 
 
-def in_root_condition(alias: str = "d") -> str:
+def in_root_condition(alias: str = "d", library: Library = "documents") -> str:
+    """In the library's root: in no folder, not in the inbox, not deleted."""
+    assert library in ("documents", "photos")
     return f"""
-        {alias}.library = 'documents' AND {alias}.deleted_at IS NULL AND NOT {alias}.inbox
+        {alias}.library = '{library}' AND {alias}.deleted_at IS NULL AND NOT {alias}.inbox
         AND NOT EXISTS (
             SELECT 1 FROM memberships AS m WHERE m.document_id = {alias}.id AND {ACTIVE}
         )
@@ -151,9 +153,9 @@ def open_condition(alias: str = "d") -> str:
     return in_root_condition(alias)
 
 
-def names_in_root(connection: Connection[Row], exclude: UUID) -> set[str]:
+def names_in_root(connection: Connection[Row], exclude: UUID, library: Library = "documents") -> set[str]:
     rows = connection.execute(
-        f"SELECT lower(d.filename) AS name FROM documents AS d WHERE {in_root_condition()} AND d.id <> %s",
+        f"SELECT lower(d.filename) AS name FROM documents AS d WHERE {in_root_condition('d', library)} AND d.id <> %s",
         (exclude,),
     ).fetchall()
     return {row["name"] for row in rows}
@@ -178,9 +180,9 @@ def active_folder_ids(connection: Connection[Row], document_id: UUID) -> list[UU
 def settle(connection: Connection[Row], document_id: UUID) -> None:
     """Give a document that ends up in the root a free name there."""
     document = get(connection, document_id)
-    if document.library == "photos" or document.inbox or active_folder_ids(connection, document_id):
+    if document.inbox or active_folder_ids(connection, document_id):
         return
-    filename = unique_name(document.filename, names_in_root(connection, document_id))
+    filename = unique_name(document.filename, names_in_root(connection, document_id, document.library))
     if filename != document.filename:
         set_filename(connection, document_id, filename)
 
@@ -188,10 +190,12 @@ def settle(connection: Connection[Row], document_id: UUID) -> None:
 def create(
     connection: Connection[Row], content_id: UUID, library: Library, filename: str, *,
     inbox: bool = False, taken_on: date | None = None, folder_id: UUID | None = None,
+    into_date_folder: bool = False,
 ) -> Document:
     """Create a document; with `folder_id` it starts there as the user's choice.
 
-    A photo always starts in a folder: the one given, else its date folder.
+    A photo without a folder starts in the root, or with `into_date_folder` (it came
+    through the inbox) in the date folder of the day it was taken.
     """
     changes.lock(connection)
     if not valid_name(filename):
@@ -205,7 +209,7 @@ def create(
         (document_id, content_id, filename, library, inbox, taken_on),
     )
     changes.record(connection, "document.created", document_id=document_id)
-    if folder_id is None and library == "photos":
+    if folder_id is None and library == "photos" and into_date_folder:
         assert taken_on is not None
         folder_id = date_folder(connection, taken_on)
     if folder_id is not None:
@@ -294,12 +298,18 @@ def reject(
 
     Removing it from its last folder deletes it, unless `keep` leaves it in the
     root. A deleted document keeps that membership, so restoring puts it back.
-    A photo is always in one folder; it can only be moved or deleted.
+    Photos too: taken out of their folder with `keep`, they lie in the root. They are
+    never filed automatically, so nothing needs to remember the user's choice.
     """
     changes.lock(connection)
     document = get(connection, document_id)
-    if document.library == "photos":
-        raise InvalidInput("A photo is always in a folder; move it or delete it", "photo_needs_folder")
+    if document.library == "photos" and folder_id in active_folder_ids(connection, document_id):
+        if keep:
+            leave_folders(connection, document_id)
+            settle(connection, document_id)
+        else:
+            soft_delete(connection, document_id)
+        return
     others = [item for item in active_folder_ids(connection, document_id) if item != folder_id]
     if not others and not keep and folder_id in active_folder_ids(connection, document_id):
         soft_delete(connection, document_id)

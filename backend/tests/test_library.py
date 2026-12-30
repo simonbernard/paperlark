@@ -353,7 +353,7 @@ class LibraryTests(ApiTestCase):
             [("photos", "IMG_3.png"), ("documents", "2024-12-03 Wiese.png")],
         )
 
-    def test_photos_are_always_in_one_photo_folder(self):
+    def test_a_photo_is_in_one_photo_folder_or_in_the_root(self):
         holiday = self.folder("Urlaub", library="photos")
         alps = self.folder("Alpen", holiday)
         telekom = self.folder("Telekom")
@@ -387,8 +387,10 @@ class LibraryTests(ApiTestCase):
         url = f"/api/documents/{photo['id']}"
         moved = self.client.put(f"{url}/folders/{alps}", headers=TESTER).json()
         self.assertEqual((moved["taken_on"], self.places(moved)), ("2024-08-14", [("Urlaub/Alpen", "manual")]))
-        taken_out = self.client.delete(f"{url}/folders/{alps}", headers=TESTER)
-        self.assertEqual(taken_out.status_code, 422, taken_out.text)
+        # Taken out of its folder and kept, it lies in the root, like a document.
+        taken_out = self.client.delete(f"{url}/folders/{alps}?keep=true", headers=TESTER)
+        self.assertEqual(taken_out.status_code, 200, taken_out.text)
+        self.assertEqual(self.places(self.client.get(url).json()), [])
         # An empty date folder is a folder like any other.
         july = self.folder("2024-07", next(item["id"] for item in listed if item["path"] == "2024"))
         redated = self.client.put(f"{url}/folders/{july}", headers=TESTER).json()
@@ -414,7 +416,7 @@ class LibraryTests(ApiTestCase):
         telekom = self.folder("Telekom")
         receipts = []
         for color in ("red", "green"):
-            upload_id = self.upload_to(image(color), library="photos", filename=f"IMG_{color}.png")
+            upload_id = self.upload_to(image(color), library="photos", inbox=True, filename=f"IMG_{color}.png")
             self.process(upload_id, folders=["Telekom"])
             receipts.append(self.document_of(upload_id))
         # Photos are never matched; they lie in their date folders.
@@ -598,6 +600,30 @@ class LibraryTests(ApiTestCase):
         moved = self.client.patch(f"/api/folders/{child}", json={"parent_id": None}, headers=TESTER)
         self.assertEqual(moved.json()["path"], "Versicherung")
 
+    def test_photos_without_a_folder_stay_in_the_root(self):
+        # Uploaded neither into a folder nor through the inbox, e.g. dropped into the root of
+        # the desktop app's photos folder: the photo stays there, like a document would.
+        names = []
+        for color in ("red", "blue"):
+            upload_id = self.upload_to(
+                image(color, captured="2024:08:14 10:00:00", format="JPEG"), library="photos",
+                filename="IMG_1.jpg",
+            )
+            self.process(upload_id)
+            photo = self.document_of(upload_id)
+            self.assertEqual(self.places(photo), [])
+            names.append(photo["filename"])
+        # Names are unique in the photos' root too, apart from the documents' root.
+        self.assertEqual(names, ["IMG_1.jpg", "IMG_1 (2).jpg"])
+        self.filed(b"Brief", filename="IMG_1.jpg")
+        self.assertEqual(
+            [item["name"] for item in self.client.get("/api/media").json()["items"]],
+            ["IMG_1 (2).jpg", "IMG_1.jpg"],
+        )
+        with self.pool.connection() as connection:
+            folders = connection.execute("SELECT count(*) AS n FROM folders WHERE library = 'photos'").fetchone()
+        self.assertEqual(folders["n"], 0, "no date folder was created")
+
     def test_media_library_pages_photos_by_day(self):
         days = {}
         for name, captured in [
@@ -628,6 +654,7 @@ class LibraryTests(ApiTestCase):
         ]:
             upload_id = self.upload_to(
                 image(captured=captured, format="JPEG"), library="photos", folder=folder, filename=name,
+                inbox=folder is None,
             )
             self.process(upload_id)
             ids[name] = self.document_of(upload_id)["id"]
@@ -664,7 +691,7 @@ class LibraryTests(ApiTestCase):
         photos = []
         for color, captured in [("red", "2024:03:31 12:00:00"), ("blue", "2024:02:10 12:00:00")]:
             upload_id = self.upload_to(
-                image(color, captured=captured, format="JPEG"), library="photos", filename="a.jpg",
+                image(color, captured=captured, format="JPEG"), library="photos", inbox=True, filename="a.jpg",
             )
             self.process(upload_id)
             photos.append(self.document_of(upload_id))
@@ -770,6 +797,35 @@ class LibraryTests(ApiTestCase):
             [("document.renamed", document["id"])],
         )
         self.assertEqual(self.client.get(f"/api/changes?since={changes['next']}").json()["changes"], [])
+
+    def test_details_describe_what_the_changes_named(self):
+        auto = self.folder("Auto")
+        steuer = self.folder("Steuer")
+        _, kept = self.filed(b"Rechnung", folder="Auto", filename="a.txt")
+        _, gone = self.filed(b"Brief", filename="b.txt")
+        start = self.client.get("/api/snapshot").json()["change"]
+        self.client.put(f"/api/documents/{kept['id']}/folders/{steuer}", headers=TESTER)
+        self.client.delete(f"/api/documents/{gone['id']}", headers=TESTER)
+        self.client.delete(f"/api/folders/{auto}", headers=TESTER)
+        named = self.client.get(f"/api/changes?since={start}").json()["changes"]
+        body = {
+            "document_ids": sorted({item["document_id"] for item in named if item["document_id"]}),
+            "folder_ids": sorted({item["folder_id"] for item in named if item["folder_id"]}),
+        }
+        self.assertEqual(self.client.post("/api/sync/details", json=body).status_code, 422)
+        details = self.client.post("/api/sync/details", json=body, headers=TESTER).json()
+        documents = {item["id"]: item for item in details["documents"]}
+        self.assertEqual(
+            sorted((item["folder_id"], item["filename"]) for item in documents[kept["id"]]["memberships"]),
+            [(steuer, "a.txt")],
+        )
+        self.assertEqual((documents[kept["id"]]["deleted"], documents[gone["id"]]["deleted"]), (False, True))
+        # The deleted folder is not among them; the one still there is.
+        self.assertEqual([item["path"] for item in details["folders"]], ["Steuer"])
+        self.assertEqual(
+            self.client.post("/api/sync/details", json={}, headers=TESTER).json(),
+            {"documents": [], "folders": []},
+        )
 
     def test_download_and_preview_by_document(self):
         _, document = self.filed(b"Rechnung", filename="a.txt")

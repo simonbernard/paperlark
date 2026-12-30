@@ -34,7 +34,6 @@
   "error_invalid_folder_path": "This folder path is not valid.",
   "error_invalid_file_name": "Enter a file name of at most 255 characters, without “/”.",
   "error_already_in_library": "The document is already in this library.",
-  "error_photo_needs_folder": "A photo is always in a folder. Move it or delete it.",
   "error_not_a_photo_folder": "This is not a photo folder.",
   "error_not_an_image": "Only images can go into Photos.",
   "error_revision_conflict": "The document changed in the meantime. Reload and try again.",

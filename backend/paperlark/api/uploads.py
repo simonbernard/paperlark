@@ -80,8 +80,9 @@ async def upload(
     """Accept a file and queue it for processing.
 
     New files name their `library`, whose pipeline processes them, and go to an
-    existing `folder` of it, or without one to the root or a photo's date folder;
-    with `inbox`, Paperlark names and files documents. The media library takes
+    existing `folder` of it, or without one to the root; with `inbox`, Paperlark
+    names and files documents and puts photos into the date folder of the day
+    they were taken. The media library takes
     images only. With `document_id` and `expected_revision` the upload replaces
     that document's content and keeps its name and folders; a document in the
     trash is restored, one that changed meanwhile refuses it with 409.

@@ -11,15 +11,46 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "Paperlark", "width": 480, "height": 360 }
+      {
+        "label": "main",
+        "title": "Paperlark",
+        "width": 1024,
+        "height": 780,
+        "minWidth": 680,
+        "minHeight": 540,
+        "visible": false,
+        "center": true
+      },
+      {
+        "label": "search",
+        "title": "Paperlark",
+        "width": 744,
+        "height": 100,
+        "decorations": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true,
+        "visible": false,
+        "focus": true,
+        "transparent": true,
+        "shadow": false
+      }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
-    }
+      "csp": "default-src 'self'; img-src 'self' data: blob: preview: http://preview.localhost; connect-src 'self' ipc: http://ipc.localhost preview: http://preview.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+    },
+    "macOSPrivateApi": true
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg", "nsis", "appimage", "deb"],
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "appimage",
+      "deb"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

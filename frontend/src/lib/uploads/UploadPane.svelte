@@ -57,10 +57,11 @@
 
   const destination = $derived.by(() => {
     if (!upload) return "";
-    if (upload.inbox) return m.uploads_pane_destination_inbox();
+    // Photos through the inbox go into the folder of the month they were taken.
+    if (upload.inbox) return upload.library === "photos" ? m.uploads_pane_destination_month() : m.uploads_pane_destination_inbox();
     const root = upload.library === "photos" ? photosRootName() : rootName();
     if (upload.folder_path) return [root, ...upload.folder_path.split("/")].join(" / ");
-    return upload.library === "photos" ? m.uploads_pane_destination_month() : m.uploads_pane_destination_root({ root });
+    return m.uploads_pane_destination_root({ root });
   });
   // The step running now: the first one not done yet, while the upload is processed.
   const running = $derived(

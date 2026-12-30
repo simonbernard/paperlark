@@ -85,7 +85,8 @@
   const openPhotoFolder = $derived(view.kind === "photo-folder" ? photoFolders.byId(view.id) : undefined);
   const target = $derived<UploadTarget>(
     openPhotoFolder ? { library: "photos", folder: openPhotoFolder.path, label: openPhotoFolder.name }
-    : library === "photos" ? { library: "photos", label: m.common_photos() }
+    // Photos dropped here go into the folder of the month they were taken, as always.
+    : library === "photos" ? { library: "photos", inbox: true, label: m.common_photos() }
     : openFolder ? { library: "documents", folder: openFolder.path, label: openFolder.name }
     : place.kind === "root" ? { library: "documents", label: rootName() }
     : { library: "documents", inbox: true, label: m.common_inbox() },
