@@ -205,6 +205,11 @@ runs (see [Local model](#local-model)); otherwise the script starts Ollama from
 the `local-ai-cpu` profile and stops it again afterwards. Missing models are
 pulled either way; a `MODEL_URL` in the shell overrides both.
 
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) runs the tests without a
+model on every push and pull request, builds and type-checks the frontend,
+checks its messages, and builds the Compose images; the desktop app has its own
+workflow (see [Desktop app](#desktop-app)).
+
 ## Desktop app
 
 The app for macOS, Windows, and Linux lives in `desktop/` (Tauri 2: Rust core
