@@ -10,7 +10,8 @@ function files(dir) {
   });
 }
 
-const source = files("src").map((path) => readFileSync(path, "utf8")).join("\n");
+// The desktop app in ../desktop uses the same messages.
+const source = ["src", "../desktop/src"].flatMap(files).map((path) => readFileSync(path, "utf8")).join("\n");
 const keys = readdirSync("messages").flatMap((area) =>
   Object.keys(JSON.parse(readFileSync(join("messages", area, "en.json"), "utf8"))).filter((key) => key !== "$schema"));
 const unused = keys.filter((key) => !new RegExp(`\\bm\\.${key}\\b`).test(source));

@@ -1,0 +1,26 @@
+{
+  "name": "paperlark-desktop",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run check && vite build",
+    "check": "npm run i18n -w paperlark-frontend && svelte-check --tsconfig ./tsconfig.json",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^6.0.0",
+    "@tauri-apps/api": "^2.13.0",
+    "svelte": "^5.33.0"
+  },
+  "devDependencies": {
+    "@inlang/paraglide-js": "^3.5.1",
+    "@sveltejs/vite-plugin-svelte": "^4.0.0",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^24.19.5",
+    "svelte-check": "^4.0.0",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.0"
+  }
+}

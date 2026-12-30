@@ -1,0 +1,8 @@
+[package]
+name = "paperlark-platform"
+version = "0.0.1"
+description = "What differs between macOS, Windows, and Linux: hard links, file identity, metadata, watching"
+edition.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

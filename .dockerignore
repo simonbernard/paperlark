@@ -12,5 +12,6 @@ frontend/project.inlang/.lix
 **/.venv
 **/venv
 .DS_Store
-# Only the proxy builds from the repository root; it needs frontend/ and deploy/ alone.
+# Only the proxy builds from the repository root; it needs frontend/, deploy/, and the npm workspace manifests.
 backend
+desktop/src-tauri/target

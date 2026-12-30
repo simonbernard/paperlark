@@ -1,0 +1,5 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "desktop_not_connected": "Noch mit keinem Paperlark-Server verbunden.",
+  "desktop_version": "Version {version}"
+}

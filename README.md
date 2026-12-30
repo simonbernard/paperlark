@@ -2,7 +2,8 @@
 
 > Working title. Status: local development stack with uploads, separate
 > pipelines for documents and photos, self-filling folders, and separate
-> tenants and authentication, and search; the sync app is still planned.
+> tenants and authentication, and search; the sync app is scaffolded
+> (`desktop/`) but does not sync or search yet.
 
 AI-assisted document and photo archive for the home, open source.
 The following target picture includes features that are not implemented yet:
@@ -142,7 +143,8 @@ documents, trash, details), **Media library** (gallery by month), **Uploads**
 The interface speaks the library's language (German or English, chosen at
 setup and in the workspace settings), which is also the language Paperlark
 writes descriptions, tags, and file names in; before signing in, it follows the
-browser. Texts live in `frontend/messages/<area>/{en,de}.json` and are compiled
+browser. Texts live in `frontend/messages/<area>/{en,de}.json` (the desktop
+app's in the area `desktop`) and are compiled
 by [Paraglide JS](https://paraglidejs.com) into `frontend/src/paraglide/`
 (generated, not committed). The API answers errors with a stable `code` the
 interface translates (`frontend/src/lib/errors.ts`); its `detail` is English
@@ -203,6 +205,30 @@ runs (see [Local model](#local-model)); otherwise the script starts Ollama from
 the `local-ai-cpu` profile and stops it again afterwards. Missing models are
 pulled either way; a `MODEL_URL` in the shell overrides both.
 
+## Desktop app
+
+The app for macOS, Windows, and Linux lives in `desktop/` (Tauri 2: Rust core
+in `desktop/src-tauri/`, Svelte interface sharing components, styles, and
+messages with `frontend/`; design in [ARCHITECTURE.md](docs/ARCHITECTURE.md),
+section 6.7). So far it is a scaffold: a status window and the hard-link
+check the folder setup will use. It needs Node 22+ and Rust
+([rustup](https://rustup.rs)); on Linux also the WebKitGTK libraries listed in
+[`.github/workflows/desktop.yml`](.github/workflows/desktop.yml).
+
+```bash
+npm install                        # once, at the repository root (npm workspaces)
+cd desktop
+npm run tauri dev                  # app window with automatic reload
+npm run tauri build                # installer for this system under src-tauri/target/release/bundle/
+npm run check                      # type-check the interface
+cd src-tauri && cargo test --workspace && cargo clippy --workspace --all-targets
+```
+
+GitHub Actions runs the Rust checks and builds the `.dmg`, the Windows
+installer, the AppImage, and the `.deb` for every change to `desktop/`,
+`frontend/`, or the lockfile. The builds are not signed yet: on macOS open the
+app once with right-click → Open, on Windows choose "More info → Run anyway".
+
 ## Local model
 
 Paperlark needs an Ollama endpoint for its vision, text, and embedding models.
@@ -249,6 +275,7 @@ Docker is allowed, which can leave macOS unresponsive during long runs.
 ```
 backend/    FastAPI app and worker (pipelines, library, jobs), Python
 frontend/   Svelte 5, Vite, TypeScript
+desktop/    Sync and quick search app (Tauri 2, Rust, Svelte), scaffold
 deploy/     Proxy configuration
 docs/       Architecture and pipeline
 scripts/    Tests and resetting development data

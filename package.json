@@ -1,0 +1,8 @@
+{
+  "name": "paperlark",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "desktop"
+  ]
+}

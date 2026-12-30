@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/platform"]
+
+[workspace.package]
+edition = "2024"
+
+[package]
+name = "paperlark-desktop"
+version = "0.0.1"
+description = "Paperlark: syncs local folders and searches the library"
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

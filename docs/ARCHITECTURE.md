@@ -141,7 +141,7 @@ model calls run outside open database transactions.
 | `ollama-cpu` | optional local model |
 
 Web upload puts files into background processing. The cross-platform app is later to synchronize a
-local folder through the API (section 6.4). WebDAV is not planned. Public or
+local folder through the API (sections 6.4 and 6.7). WebDAV is not planned. Public or
 shared access requires authentication, permissions, and a suitable secure
 transport.
 
@@ -523,7 +523,7 @@ operations as user actions again.
 
 Quick search opens via a configurable global keyboard shortcut, combines full
 text, semantic search, and feature filters, and opens results directly from
-the local folder.
+the local folder. How the app is built is described in section 6.7.
 
 ### 6.5 Learning, suggestions, and new folders
 
@@ -615,6 +615,62 @@ makes the run's analysis the current one; step 7 of the document pipeline
 (`match_folders`) matches it with the same logic as the job. The former
 filing under "Partner/Year" has been removed; development data filed that way
 was not migrated.
+
+### 6.7 Desktop app (in progress)
+
+One codebase in `desktop/` builds the app for macOS, Windows, and Linux with
+[Tauri 2](https://tauri.app): a Rust core does synchronization, a Svelte
+interface shares components, styles, and Paraglide messages with `frontend/`
+(npm workspaces at the repository root; the alias `$frontend` points to
+`frontend/src`; app-only texts in the message area `frontend/messages/desktop/`,
+so both use one Paraglide runtime). The scaffold exists: a status window, the
+`platform` crate with the hard-link check, and CI builds for all three
+systems. Everything else in this section is still planned.
+
+- `src-tauri/crates/sync` (planned): API client, local state database (SQLite per
+  synchronized folder: documents, revisions, hashes, names with file
+  identity, folders, last change ID, queue of pending operations), and the
+  reconciler. It does not depend on Tauri and is tested with an in-memory file
+  system and a fake server, one test per row of the table in section 6.4.
+- `src-tauri/crates/platform`: hard links, file identity (device and inode,
+  or the NTFS file index), the document ID in the file's metadata (extended
+  attribute `user.paperlark.id` on Linux, `com.paperlark.id` on macOS,
+  Alternate Data Stream `paperlark.id` on Windows), file system watching, and
+  rejecting cloud sync folders. Its tests run on all three systems.
+- `src-tauri/src`: tray, global shortcut, windows, autostart, and updater.
+
+The app signs in with a device session (section 2) and keeps the token in the
+system's credential store (Keychain, Credential Manager, Secret Service). It
+loads the snapshot once and then polls the change feed. Locally a watcher plus
+a full scan at start and at intervals produce the current state. The
+reconciler compares three states – local, last synchronized, server – and
+decides per file by the table in section 6.4; it is state-based, not a replay
+of events. The app's own operations update the last synchronized state in the
+same step, so their file system events compare equal and change nothing.
+
+The quick search palette is a frameless window that opens via the global
+shortcut (default Alt+Space) or the tray and closes on Escape or losing
+focus. A selector chooses documents or photos (`library`). While typing it
+searches with `mode=rules`; Enter, or a response with `refine`, runs `auto`.
+The plan appears as chips as in the web interface. Enter opens a result from
+the local folder, Cmd/Ctrl+Enter reveals it there; photos appear as
+thumbnails from `/preview`. Search runs only on the server: without a
+connection the palette says so, there is no local index. On Linux under
+Wayland, global shortcuts need the desktop portal (KDE, GNOME 48 and later);
+elsewhere the user binds a system shortcut to `paperlark --search`.
+
+The server still needs for the app: details of many documents and folders per
+request for a page of the change feed, a check by SHA-256 before an upload so
+copies do not transfer bytes again, an `Idempotency-Key` for repeated
+changing requests (section 3), and an endpoint for every action in
+section 6.4 (such as correcting the capture date when moving a photo).
+
+GitHub Actions builds the app on every change for all three systems
+(macOS universal `.dmg`, Windows installer, Linux AppImage and `.deb`). Builds
+are not yet signed by Apple or Microsoft, so Gatekeeper and SmartScreen warn
+on first start; this changes once people outside the operator's household
+install the app. Updates come through the Tauri updater with its own signing
+key from GitHub Releases.
 
 ## 7. Search and later questions
 

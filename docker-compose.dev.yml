@@ -43,3 +43,5 @@ services:
             - project.inlang/.lix/
         - action: rebuild
           path: ./deploy/Caddyfile
+        - action: rebuild
+          path: ./package-lock.json
