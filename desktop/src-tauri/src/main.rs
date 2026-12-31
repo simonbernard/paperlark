@@ -11,7 +11,7 @@ mod sync;
 mod tray;
 mod window;
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 fn main() {
@@ -94,7 +94,7 @@ fn main() {
     app.run(|app, event| {
         // macOS: clicking the Dock icon while the window is hidden.
         #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { .. } = event {
+        if let tauri::RunEvent::Reopen { .. } = event {
             window::show(app);
         }
         #[cfg(not(target_os = "macos"))]
