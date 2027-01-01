@@ -536,10 +536,11 @@ How the app implements this table is described in [SYNC.md](SYNC.md).
 | Rename a folder | The same folder with a new definition; manual members remain, automatic ones are matched again. |
 | Delete a folder | The folder and its memberships are dropped; documents without another folder go to the trash. The app does not ask first: the server's trash keeps everything without a time limit. |
 | Change the same file on two devices before syncing | The version that reached the server last wins; the other is lost because there is no version history. |
-| Folder not reachable, app was not running | Missing files never count as deleted; only deletions observed by the running app count. |
+| Delete files while the app is not running | They count as deleted at the next start, as with other sync clients; the server's trash keeps them. If every file is gone but the folder is still there, the app asks first whether to delete on the server or restore. |
+| Folder not reachable, or another folder in its place (e.g. restored from a backup) | The sync pauses and says so under Status; nothing is deleted. A replaced folder is synchronized again once chosen again. |
 | A file the server rejects (format not supported, too large) | It stays where it is and is listed under Status as not supported; it is not uploaded again until it changes. |
 | A document is deleted on the server (web interface, another device) | Its names are removed locally; it can be restored from the server's trash. |
-| Events were lost (the system reported an overflow or dropped events) | The app scans the affected folders again. Files missing in any scan count as not deleted and are restored; only a deletion the app received an event for, and confirmed right away, counts. |
+| Events were lost (the system reported an overflow or dropped events) | The app scans the folder again; what it finds counts like any other change. |
 
 Quick search opens via a configurable global keyboard shortcut, combines full
 text, semantic search, and feature filters, and opens results directly from
@@ -662,8 +663,13 @@ the web interface), choosing the two sync folders with the checks of
 network shares, and the document ID in a file's metadata in the `platform`
 crate), the first sync from the server into the chosen folders (`first_sync.rs`,
 the base in `state.rs`, started as soon as a folder is chosen), the server's later changes
-every 10 seconds (`pull.rs`, with `POST /api/sync/details`), and CI builds for
-all three systems. Changes made on this computer are not uploaded yet. The palette and the web interface share the
+every 10 seconds (`pull.rs`, with `POST /api/sync/details`), finding changes
+made on this computer (`local.rs`: after file system events, every 5 minutes,
+and before applying the server's changes, both sync folders are scanned
+completely and compared with the base; a change counts once two scans agree;
+shown on the Status page, and the server's changes leave those documents
+alone), and CI builds for all three systems. Those changes are not uploaded
+yet. The palette and the web interface share the
 plan chips and passages (`frontend/src/lib/search/plan.ts`); search requests
 and photo thumbnails (`preview://<document id>`) go through the core, so the
 token never reaches a web view. Everything else in this

@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Raised whenever the tables change; an older database is rebuilt by a first sync.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE names (
@@ -52,7 +52,7 @@ pub struct Name {
     pub folder: Option<String>,
     pub identity: String,
     pub size: i64,
-    /// Seconds since 1970.
+    /// Nanoseconds since 1970: an edit within the same second still shows.
     pub modified: i64,
     pub sha256: String,
     pub revision: i64,
@@ -197,6 +197,33 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()
+    }
+
+    /// Every name, e.g. to compare the whole disk with the base.
+    pub fn all_names(&self) -> rusqlite::Result<Vec<Name>> {
+        let mut statement = self.db.prepare(
+            "SELECT path, document, folder, identity, size, modified, sha256, revision FROM names",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(Name {
+                path: row.get(0)?,
+                document: row.get(1)?,
+                folder: row.get(2)?,
+                identity: row.get(3)?,
+                size: row.get(4)?,
+                modified: row.get(5)?,
+                sha256: row.get(6)?,
+                revision: row.get(7)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Every server folder: ID, relative path, and the identity of its directory.
+    pub fn folder_rows(&self) -> rusqlite::Result<Vec<(String, String, String)>> {
+        let mut statement = self.db.prepare("SELECT id, path, identity FROM folders")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect()
     }
 
     /// The server folders with their relative paths.

@@ -3,6 +3,7 @@
 pub mod api;
 pub mod first_sync;
 pub mod ignore;
+pub mod local;
 mod place;
 pub mod pull;
 pub mod server;

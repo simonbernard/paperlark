@@ -151,5 +151,45 @@
         "countPlural=other": "{count} documents could not be brought over yet. Paperlark keeps trying: {names}"
       }
     }
-  ]
+  ],
+  "desktop_sync_changes": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "One local change found. Uploading follows in a later version.",
+        "countPlural=other": "{count} local changes found. Uploading follows in a later version."
+      }
+    }
+  ],
+  "desktop_sync_change_new_file": "New: {path}",
+  "desktop_sync_change_copy": "Copy: {path}",
+  "desktop_sync_change_edited": "Edited: {path}",
+  "desktop_sync_change_moved": "Moved: {from} → {to}",
+  "desktop_sync_change_filed_also": "Also filed: {path}",
+  "desktop_sync_change_deleted": "Deleted: {path}",
+  "desktop_sync_change_new_folder": "New folder: {path}",
+  "desktop_sync_change_more": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "and one more",
+        "countPlural=other": "and {count} more"
+      }
+    }
+  ],
+  "desktop_error_sync_folder_missing": "The sync folder isn't there, for example because its drive isn't connected. Paperlark waits until it's back and deletes nothing meanwhile.",
+  "desktop_error_sync_folder_replaced": "Another folder now stands where the sync folder was, for example one restored from a backup. Paperlark changes nothing there. Choose it again under Folders if it should be synced.",
+  "desktop_sync_change_library": "Moved to {library}: {path}"
 }

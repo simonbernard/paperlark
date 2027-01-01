@@ -53,6 +53,8 @@ const CORE_MESSAGES: Record<string, () => string> = {
   folder_no_hard_links: m.desktop_error_folder_no_hard_links,
   local_file_failed: m.desktop_error_local_file_failed,
   download_damaged: m.desktop_error_download_damaged,
+  sync_folder_missing: m.desktop_error_sync_folder_missing,
+  sync_folder_replaced: m.desktop_error_sync_folder_replaced,
 };
 
 /** The interface's text for a failed command. */
@@ -147,12 +149,20 @@ export function removeSyncFolder(library: Library): Promise<SyncFolders> {
   return invoke("remove_sync_folder", { library });
 }
 
+/** Something the user changed in a sync folder, as the app found it; paths relative to it. */
+export type LocalChange =
+  | { kind: "new_file"; library: string; path: string; copy_of: string | null; size: number; modified: number }
+  | { kind: "document"; library: string; document: string; before: string[]; after: string[]; to_library: string | null; edited: string | null }
+  | { kind: "new_folder"; library: string; path: string }
+  | { kind: "folder_moved"; library: string; folder: string; from: string; to: string }
+  | { kind: "folder_deleted"; library: string; folder: string; path: string };
+
 export type LibraryStatus =
   | { state: "off" }
   | { state: "ready" }
   | { state: "running"; done: number; total: number }
   /** `checked_at`: when the server was last asked for changes, in seconds since 1970. */
-  | { state: "synced"; documents: number; checked_at: number; offline: boolean; skipped: string[]; failed: string[] }
+  | { state: "synced"; documents: number; checked_at: number; offline: boolean; skipped: string[]; failed: string[]; changes: LocalChange[] }
   | { state: "failed"; code: string; detail: string };
 
 export type SyncStatus = Record<Library, LibraryStatus>;

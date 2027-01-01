@@ -151,5 +151,45 @@
         "countPlural=other": "{count} Dokumente konnten noch nicht übernommen werden, Paperlark versucht es weiter: {names}"
       }
     }
-  ]
+  ],
+  "desktop_sync_changes": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Eine lokale Änderung erkannt. Das Hochladen folgt in einer späteren Version.",
+        "countPlural=other": "{count} lokale Änderungen erkannt. Das Hochladen folgt in einer späteren Version."
+      }
+    }
+  ],
+  "desktop_sync_change_new_file": "Neu: {path}",
+  "desktop_sync_change_copy": "Kopie: {path}",
+  "desktop_sync_change_edited": "Geändert: {path}",
+  "desktop_sync_change_moved": "Verschoben: {from} → {to}",
+  "desktop_sync_change_filed_also": "Zusätzlich abgelegt: {path}",
+  "desktop_sync_change_deleted": "Gelöscht: {path}",
+  "desktop_sync_change_new_folder": "Neuer Ordner: {path}",
+  "desktop_sync_change_more": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "und eine weitere",
+        "countPlural=other": "und {count} weitere"
+      }
+    }
+  ],
+  "desktop_error_sync_folder_missing": "Der Sync-Ordner ist nicht da, etwa weil sein Laufwerk nicht verbunden ist. Paperlark wartet, bis er wieder erreichbar ist, und löscht bis dahin nichts.",
+  "desktop_error_sync_folder_replaced": "An der Stelle des Sync-Ordners liegt jetzt ein anderer Ordner, etwa aus einem Backup. Paperlark ändert dort nichts. Wähle ihn unter Ordner erneut, wenn er synchronisiert werden soll.",
+  "desktop_sync_change_library": "Verschoben nach {library}: {path}"
 }

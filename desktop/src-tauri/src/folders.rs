@@ -69,7 +69,8 @@ pub async fn set_sync_folder(app: AppHandle, library: String, path: String) -> R
     .await
     .map_err(|error| CommandError::new("error", error))??;
     let chosen = chosen.to_string_lossy().into_owned();
-    let changed = slot(&mut saved, &library)?.as_deref() != Some(chosen.as_str());
+    let changed = slot(&mut saved, &library)?.as_deref() != Some(chosen.as_str())
+        || crate::sync::replaced(&app, &library, &chosen);
     *slot(&mut saved, &library)? = Some(chosen);
     settings::save(&dir, &saved)?;
     if changed {

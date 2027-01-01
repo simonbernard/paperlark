@@ -4,7 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use paperlark_sync::first_sync::{first_sync, sha256_of};
-use paperlark_sync::pull::pull;
+use std::collections::HashSet;
+
+use paperlark_sync::pull::{Held, apply_remote, pull, read_remote};
 use paperlark_sync::state::Store;
 use paperlark_sync::{Client, server_url};
 use serde_json::{Value, json};
@@ -558,4 +560,53 @@ async fn the_inbox_folder_keeps_its_name_when_the_language_changes() {
 
     assert!(root.join("Eingang/Neu.pdf").exists());
     assert!(!root.join("Inbox").exists());
+}
+
+#[tokio::test]
+async fn what_the_user_changed_is_left_alone_and_tried_again_later() {
+    let server = server().await;
+    let mut synced = synced(&server).await;
+    let root = synced.root.path();
+    // The user edited the invoice and renamed the folder Steuer; the server has a new version
+    // of it and renamed the folder too.
+    fs::write(root.join("Haus/Rechnung.pdf"), b"local edit").unwrap();
+    changes(&server, &[INVOICE], &["f-steuer"], json!({
+        "documents": [invoice_in(&[("f-haus", "Rechnung.pdf"), ("f-steuer", "Rechnung.pdf")], b"v2", 2)],
+        "folders": [folder("f-steuer", "Steuern")],
+    })).await;
+    serve(&server, INVOICE, b"v2").await;
+
+    let documents: HashSet<String> = [INVOICE.to_owned()].into();
+    let folders: HashSet<String> = ["f-steuer".to_owned()].into();
+    let held = Held {
+        documents: Some(&documents),
+        folders: Some(&folders),
+    };
+    let remote = read_remote(&synced.client, &mut synced.store)
+        .await
+        .unwrap();
+    assert!(!remote.is_empty());
+    let pulled = apply_remote(
+        &synced.client,
+        root,
+        "documents",
+        "Eingang",
+        &mut synced.store,
+        remote,
+        &held,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(pulled.documents, 0);
+    assert_eq!(
+        fs::read(root.join("Haus/Rechnung.pdf")).unwrap(),
+        b"local edit"
+    );
+    assert!(root.join("Steuer").is_dir() && !root.join("Steuern").exists());
+    // Both come again next round, once they are no longer held.
+    let again = read_remote(&synced.client, &mut synced.store)
+        .await
+        .unwrap();
+    assert!(!again.is_empty());
 }

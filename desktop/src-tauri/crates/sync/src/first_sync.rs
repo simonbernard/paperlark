@@ -20,6 +20,8 @@ pub(crate) const TEMPORARY: &str = ".paperlark-downloads";
 /// kept them from being put in place; see `pull`.
 pub(crate) const RETRY_DOCUMENTS: &str = "retry_documents";
 pub(crate) const RETRY_FOLDERS: &str = "retry_folders";
+/// The sync folder's own identity, to notice another directory in its place.
+pub(crate) const ROOT_IDENTITY: &str = "root_identity";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -32,6 +34,10 @@ pub enum SyncError {
     /// The bytes that arrived are not the document's; nothing was put in place.
     #[error("the download of {0} was damaged")]
     Damaged(String),
+    #[error("the sync folder is gone")]
+    RootMissing,
+    #[error("another folder is in the sync folder's place")]
+    RootReplaced,
 }
 
 impl SyncError {
@@ -42,6 +48,8 @@ impl SyncError {
             SyncError::Local(..) => "local_file_failed",
             SyncError::Store(_) => "storage_failed",
             SyncError::Damaged(_) => "download_damaged",
+            SyncError::RootMissing => "sync_folder_missing",
+            SyncError::RootReplaced => "sync_folder_replaced",
         }
     }
 
@@ -145,6 +153,10 @@ pub async fn first_sync(
     store.set_meta("inbox", inbox)?;
     store.set_meta("change", &snapshot.change.to_string())?;
     store.set_meta("root", &root.to_string_lossy())?;
+    store.set_meta(
+        ROOT_IDENTITY,
+        &paperlark_platform::identity(root).map_err(local("read the sync folder"))?,
+    )?;
     store.set_meta("library", library)?;
     store.set_meta("synced_at", &now().to_string())?;
     Ok(outcome)
@@ -290,7 +302,7 @@ pub(crate) fn modified(metadata: &fs::Metadata) -> i64 {
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_secs() as i64)
+        .map_or(0, |duration| duration.as_nanos() as i64)
 }
 
 /// Seconds since 1970.

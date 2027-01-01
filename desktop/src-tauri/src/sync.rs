@@ -1,14 +1,15 @@
 //! Runs the sync of the chosen folders in the background and tells the interface how it goes:
 //! the first sync when the user starts it, then a round every 10 seconds for the server's
-//! later changes.
+//! later changes, and soon after the user changed something in a folder (SYNC.md, section 3).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paperlark_sync::first_sync::{Progress, SyncError, first_sync, store_path};
-use paperlark_sync::pull::pull;
+use paperlark_sync::local::{LocalChange, Observed, Side, check_root, observe, scan, settled};
+use paperlark_sync::pull::{Held, apply_remote, read_remote};
 use paperlark_sync::state::Store;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -16,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::account;
 use crate::commands::{CommandError, Result, client, config_dir};
 use crate::settings::{self, Settings};
+use crate::watch;
 
 const LIBRARIES: [&str; 2] = ["documents", "photos"];
 /// How often the server is asked for changes.
@@ -46,6 +48,8 @@ pub enum LibraryStatus {
         skipped: Vec<String>,
         /// Documents that could not be put in place; tried again.
         failed: Vec<String>,
+        /// What the user changed in the folder, not yet sent to the server.
+        changes: Vec<LocalChange>,
     },
     Failed {
         code: String,
@@ -53,9 +57,50 @@ pub enum LibraryStatus {
     },
 }
 
+/// What the comparisons of the sync folders found, across rounds.
+#[derive(Default)]
+struct Local {
+    /// The comparison changes are settled against: when, and what it found.
+    previous: Option<(Instant, Vec<LocalChange>)>,
+    /// The latest comparison; what it holds, the server's changes leave alone.
+    current: Option<Observed>,
+    /// The changes two comparisons in a row found the same.
+    settled: Vec<LocalChange>,
+}
+
+impl Local {
+    fn update(&mut self, observed: Observed) {
+        let now = Instant::now();
+        match &self.previous {
+            Some((when, previous)) if now.duration_since(*when) >= watch::QUIET => {
+                self.settled = settled(previous, &observed.changes);
+                self.previous = Some((now, observed.changes.clone()));
+            }
+            // Too soon after the last one to tell; what is gone since is not settled anymore.
+            Some(_) => self
+                .settled
+                .retain(|change| observed.changes.contains(change)),
+            None => self.previous = Some((now, observed.changes.clone())),
+        }
+        self.current = Some(observed);
+    }
+
+    /// Whether the latest comparison found a change not settled yet.
+    fn unsettled(&self) -> bool {
+        self.current.as_ref().is_some_and(|current| {
+            current
+                .changes
+                .iter()
+                .any(|change| !self.settled.contains(change))
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Syncing {
     status: Mutex<HashMap<&'static str, LibraryStatus>>,
+    /// What the user changed in the folders, as the comparisons found it.
+    local: Mutex<Local>,
     /// Held by whatever writes into the sync folders, so a first sync and a round never overlap.
     busy: tauri::async_runtime::Mutex<()>,
 }
@@ -105,6 +150,17 @@ fn synced_into(store: &Store, folder: &str, account: Option<&str>) -> bool {
         && store.meta("account").ok().flatten().as_deref() == account
 }
 
+/// Whether another directory now stands where the library's folder was synchronized into;
+/// choosing it again starts over with a first sync.
+pub fn replaced(app: &AppHandle, library: &str, folder: &str) -> bool {
+    open_store(app, library).is_ok_and(|store| {
+        matches!(
+            check_root(Path::new(folder), &store),
+            Err(SyncError::RootReplaced)
+        )
+    })
+}
+
 /// Forgets what was synchronized into a library's folder, e.g. after choosing another one.
 pub fn forget(app: &AppHandle, library: &str) {
     if let Ok(store) = open_store(app, library) {
@@ -116,6 +172,8 @@ pub fn forget(app: &AppHandle, library: &str) {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(library);
+        // Compared anew, both folders: the base it was compared with is gone.
+        *syncing.local.lock().unwrap_or_else(|p| p.into_inner()) = Local::default();
     }
 }
 
@@ -140,25 +198,39 @@ fn resting(app: &AppHandle, library: &str, folder: &str) -> LibraryStatus {
         offline: false,
         skipped: Vec::new(),
         failed: Vec::new(),
+        changes: Vec::new(),
     }
 }
 
 fn statuses(app: &AppHandle) -> Result<HashMap<&'static str, LibraryStatus>> {
     let saved = settings::load(&config_dir(app)?);
-    let current = app
-        .state::<Syncing>()
+    let syncing = app.state::<Syncing>();
+    let current = syncing
         .status
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
+    let found = syncing
+        .local
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .settled
+        .clone();
     Ok(LIBRARIES
         .into_iter()
         .map(|library| {
-            let status = match (folder_of(&saved, library), current.get(library)) {
+            let mut status = match (folder_of(&saved, library), current.get(library)) {
                 (None, _) => LibraryStatus::Off,
                 (Some(_), Some(status)) => status.clone(),
                 (Some(folder), None) => resting(app, library, &folder),
             };
+            if let LibraryStatus::Synced { changes, .. } = &mut status {
+                *changes = found
+                    .iter()
+                    .filter(|change| change.library() == library)
+                    .cloned()
+                    .collect();
+            }
             (library, status)
         })
         .collect())
@@ -243,6 +315,7 @@ async fn first(app: &AppHandle, library: &'static str, root: &Path, inbox: &str)
                 offline: false,
                 skipped: outcome.skipped,
                 failed: Vec::new(),
+                changes: Vec::new(),
             }
         }
         Err(error) => sync_failed(&error),
@@ -265,8 +338,10 @@ pub fn start_polling(app: AppHandle) {
     });
 }
 
-/// One round over all chosen folders: the first sync where none happened yet, the server's
-/// changes everywhere else; returns whether the server could not be reached.
+/// One round over all chosen folders (SYNC.md, section 4): the first sync where none happened
+/// yet; elsewhere read the server, scan the folders if anything may have changed, and apply
+/// the server's changes to all the user didn't change. Returns whether the server could not
+/// be reached.
 async fn round(app: &AppHandle) -> bool {
     let syncing = app.state::<Syncing>();
     // Another round is running; this one would only get in its way.
@@ -282,11 +357,16 @@ async fn round(app: &AppHandle) -> bool {
     };
     let account = account_key(app);
     let mut offline = false;
+
+    // 1. CHECK each sync folder.
+    let mut ready: Vec<Ready> = Vec::new();
     for library in LIBRARIES {
-        let Some(folder) = folder_of(&saved, library) else {
+        let folder = folder_of(&saved, library);
+        watch::ensure(app, library, folder.as_deref());
+        let Some(folder) = folder else {
             continue;
         };
-        let Ok(mut store) = open_store(app, library) else {
+        let Ok(store) = open_store(app, library) else {
             continue;
         };
         // Chosen but not synchronized for this account yet: the first sync, then rounds.
@@ -298,52 +378,196 @@ async fn round(app: &AppHandle) -> bool {
             set(app, library, status);
             continue;
         }
-        let status = match pull(
-            &client,
-            Path::new(&folder),
+        // Not the folder the base describes: nothing is read from it or written into it.
+        if let Err(error) = check_root(Path::new(&folder), &store) {
+            set(app, library, sync_failed(&error));
+            continue;
+        }
+        ready.push(Ready {
             library,
+            folder,
+            store,
+        });
+    }
+    if ready.is_empty() {
+        return offline;
+    }
+
+    // 3. READ THE SERVER.
+    let mut remotes = Vec::new();
+    for side in &mut ready {
+        match read_remote(&client, &mut side.store).await {
+            Ok(remote) => remotes.push(Some(remote)),
+            Err(error) if error.is_offline() => {
+                offline = true;
+                set(app, side.library, away(app, side.library, &side.folder));
+                remotes.push(None);
+            }
+            Err(error) => {
+                set(app, side.library, sync_failed(&error));
+                remotes.push(None);
+            }
+        }
+    }
+
+    // 2. SCAN and compare, if anything may have changed: the user (events, or the regular
+    // scan), the server (whose changes must not overwrite the user's), or a change not
+    // settled yet.
+    let mut wanted = false;
+    for side in &ready {
+        wanted |= watch::take(app, side.library);
+    }
+    wanted |= remotes.iter().flatten().any(|remote| !remote.is_empty());
+    wanted |= {
+        let local = syncing.local.lock().unwrap_or_else(|p| p.into_inner());
+        local.current.is_none() || local.unsettled()
+    };
+    if wanted {
+        let Some(compared) = compare(app, ready).await else {
+            return offline;
+        };
+        ready = compared;
+    }
+    let held = syncing
+        .local
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .current
+        .clone();
+    // Without a comparison, nothing of the server's can safely be applied.
+    let Some(held) = held else {
+        return offline;
+    };
+
+    // 6–8. APPLY the server's changes, leaving alone what the user changed.
+    for (side, remote) in ready.iter_mut().zip(remotes) {
+        let Some(remote) = remote else {
+            continue;
+        };
+        let holds = Held {
+            documents: Some(&held.held_documents),
+            folders: Some(&held.held_folders),
+        };
+        let applied = apply_remote(
+            &client,
+            Path::new(&side.folder),
+            side.library,
             inbox_name(&saved),
-            &mut store,
+            &mut side.store,
+            remote,
+            &holds,
         )
-        .await
-        {
+        .await;
+        let status = match applied {
             Ok(pulled) => LibraryStatus::Synced {
-                documents: store.counts().map(|(documents, _)| documents).unwrap_or(0),
+                documents: side
+                    .store
+                    .counts()
+                    .map(|(documents, _)| documents)
+                    .unwrap_or(0),
                 checked_at: paperlark_sync::first_sync::now(),
                 offline: false,
                 skipped: pulled.skipped,
                 failed: pulled.failed.into_iter().map(|(name, _)| name).collect(),
+                changes: Vec::new(),
             },
             Err(error) if error.is_offline() => {
                 offline = true;
-                // Keep what the last round found, and say the server is away.
-                let last = app
-                    .state::<Syncing>()
-                    .status
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .get(library)
-                    .cloned();
-                match last.unwrap_or_else(|| resting(app, library, &folder)) {
-                    LibraryStatus::Synced {
-                        documents,
-                        checked_at,
-                        skipped,
-                        failed,
-                        ..
-                    } => LibraryStatus::Synced {
-                        documents,
-                        checked_at,
-                        offline: true,
-                        skipped,
-                        failed,
-                    },
-                    other => other,
-                }
+                away(app, side.library, &side.folder)
             }
             Err(error) => sync_failed(&error),
         };
-        set(app, library, status);
+        set(app, side.library, status);
     }
     offline
+}
+
+/// A synchronized library whose folder passed the checks.
+struct Ready {
+    library: &'static str,
+    folder: String,
+    store: Store,
+}
+
+/// The last status, saying the server is away.
+fn away(app: &AppHandle, library: &'static str, folder: &str) -> LibraryStatus {
+    let last = app
+        .state::<Syncing>()
+        .status
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(library)
+        .cloned();
+    match last.unwrap_or_else(|| resting(app, library, folder)) {
+        LibraryStatus::Synced {
+            documents,
+            checked_at,
+            skipped,
+            failed,
+            ..
+        } => LibraryStatus::Synced {
+            documents,
+            checked_at,
+            offline: true,
+            skipped,
+            failed,
+            changes: Vec::new(),
+        },
+        other => other,
+    }
+}
+
+/// Scans the folders and compares them with their bases (SYNC.md, section 4, steps 2 and 4
+/// to 6), off the async threads: a large folder takes a moment. Then settles: a change counts
+/// once two comparisons at least `QUIET` apart found it the same. None if it failed; the next
+/// round scans again.
+async fn compare(app: &AppHandle, ready: Vec<Ready>) -> Option<Vec<Ready>> {
+    let (ready, observed) = tauri::async_runtime::spawn_blocking(move || {
+        let observed = ready
+            .iter()
+            .map(|side| scan(Path::new(&side.folder)))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .and_then(|scans| {
+                let sides: Vec<Side> = ready
+                    .iter()
+                    .zip(&scans)
+                    .map(|(side, scan)| Side {
+                        library: side.library,
+                        store: &side.store,
+                        scan,
+                    })
+                    .collect();
+                observe(&sides)
+            });
+        (ready, observed)
+    })
+    .await
+    .ok()?;
+    let observed = match observed {
+        Ok(observed) => observed,
+        Err(error) => {
+            eprintln!("cannot compare the sync folders: {error}");
+            for side in &ready {
+                watch::again(app, side.library);
+            }
+            return Some(ready);
+        }
+    };
+    let syncing = app.state::<Syncing>();
+    let unsettled = {
+        let mut local = syncing.local.lock().unwrap_or_else(|p| p.into_inner());
+        local.update(observed);
+        local.unsettled()
+    };
+    if unsettled {
+        for side in &ready {
+            watch::again(app, side.library);
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(watch::QUIET).await;
+            kick(&app);
+        });
+    }
+    Some(ready)
 }

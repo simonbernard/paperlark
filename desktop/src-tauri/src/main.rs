@@ -9,6 +9,7 @@ mod settings;
 mod shortcut;
 mod sync;
 mod tray;
+mod watch;
 mod window;
 
 use tauri::{Manager, WindowEvent};
@@ -40,6 +41,7 @@ fn main() {
             });
         })
         .manage(sync::Syncing::default())
+        .manage(watch::Watching::default())
         .setup(|app| {
             tray::create(app.handle())?;
             shortcut::register_saved(app.handle());

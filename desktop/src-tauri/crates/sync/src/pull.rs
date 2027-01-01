@@ -49,16 +49,28 @@ enum Plan<'a> {
     },
 }
 
-/// Applies the server's changes since the last round to `root`, synchronized before by
-/// `first_sync`. `inbox` names the inbox folder if the first sync didn't record it.
-pub async fn pull(
-    client: &Client,
-    root: &Path,
-    library: &str,
-    inbox: &str,
-    store: &mut Store,
-) -> Result<Pulled, SyncError> {
-    let inbox = store.meta("inbox")?.unwrap_or_else(|| inbox.to_owned());
+/// The server's changes since the last round, with the details of everything they name and
+/// of what a round before left to try again (SYNC.md, section 4, step 3).
+#[derive(Debug, Default)]
+pub struct Remote {
+    /// Where the change feed continues after these.
+    since: i64,
+    documents: Vec<String>,
+    folders: Vec<String>,
+    details: HashMap<String, SnapshotDocument>,
+    folder_details: Vec<SnapshotFolder>,
+}
+
+impl Remote {
+    /// Whether the server has anything for this round.
+    pub fn is_empty(&self) -> bool {
+        self.documents.is_empty() && self.folders.is_empty()
+    }
+}
+
+/// Reads the server's changes since the base's position in the change feed.
+/// Takes the base mutably only so the future stays sendable between threads.
+pub async fn read_remote(client: &Client, store: &mut Store) -> Result<Remote, SyncError> {
     let mut since: i64 = store
         .meta("change")?
         .and_then(|value| value.parse().ok())
@@ -76,31 +88,102 @@ pub async fn pull(
             break;
         }
     }
-
-    let mut pulled = Pulled::default();
-    let mut retry_documents = Vec::new();
-    let mut retry_folders = Vec::new();
-    if !documents.is_empty() || !folders.is_empty() {
-        let documents: Vec<String> = documents.into_iter().collect();
-        let folders: Vec<String> = folders.into_iter().collect();
-        let mut wanted_documents = HashMap::new();
-        let mut wanted_folders = Vec::new();
-        for chunk in 0..documents.len().max(folders.len()).div_ceil(PAGE) {
-            let slice = |items: &[String]| -> Vec<String> {
-                items
-                    .iter()
-                    .skip(chunk * PAGE)
-                    .take(PAGE)
-                    .cloned()
-                    .collect()
-            };
-            let details = client.details(&slice(&documents), &slice(&folders)).await?;
-            for document in details.documents {
-                wanted_documents.insert(document.id.clone(), document);
-            }
-            wanted_folders.extend(details.folders);
+    let mut remote = Remote {
+        since,
+        documents: documents.into_iter().collect(),
+        folders: folders.into_iter().collect(),
+        ..Remote::default()
+    };
+    for chunk in 0..remote
+        .documents
+        .len()
+        .max(remote.folders.len())
+        .div_ceil(PAGE)
+    {
+        let slice = |items: &[String]| -> Vec<String> {
+            items
+                .iter()
+                .skip(chunk * PAGE)
+                .take(PAGE)
+                .cloned()
+                .collect()
+        };
+        let details = client
+            .details(&slice(&remote.documents), &slice(&remote.folders))
+            .await?;
+        for document in details.documents {
+            remote.details.insert(document.id.clone(), document);
         }
+        remote.folder_details.extend(details.folders);
+    }
+    Ok(remote)
+}
 
+/// Reads the server's changes since the last round and applies them to `root`, synchronized
+/// before by `first_sync`. `inbox` names the inbox folder if the first sync didn't record it.
+pub async fn pull(
+    client: &Client,
+    root: &Path,
+    library: &str,
+    inbox: &str,
+    store: &mut Store,
+) -> Result<Pulled, SyncError> {
+    let remote = read_remote(client, store).await?;
+    apply_remote(
+        client,
+        root,
+        library,
+        inbox,
+        store,
+        remote,
+        &Held::default(),
+    )
+    .await
+}
+
+/// What the server's changes must not touch this round: what the user changed and has not
+/// sent yet, or what lies where the disk could not be read. It is tried again next round.
+#[derive(Debug, Default)]
+pub struct Held<'a> {
+    pub documents: Option<&'a HashSet<String>>,
+    pub folders: Option<&'a HashSet<String>>,
+}
+
+/// Applies the server's changes read by `read_remote` to `root`, except what is held.
+pub async fn apply_remote(
+    client: &Client,
+    root: &Path,
+    library: &str,
+    inbox: &str,
+    store: &mut Store,
+    remote: Remote,
+    held: &Held<'_>,
+) -> Result<Pulled, SyncError> {
+    let inbox = store.meta("inbox")?.unwrap_or_else(|| inbox.to_owned());
+    let is_held = |set: Option<&HashSet<String>>, id: &str| set.is_some_and(|set| set.contains(id));
+    let mut pulled = Pulled::default();
+    let mut retry_documents: Vec<String> = Vec::new();
+    let mut retry_folders: Vec<String> = Vec::new();
+    let Remote {
+        since,
+        documents,
+        folders,
+        details: wanted_documents,
+        folder_details,
+    } = remote;
+    let (documents, held_documents): (Vec<String>, Vec<String>) = documents
+        .into_iter()
+        .partition(|id| !is_held(held.documents, id));
+    let (folders, held_folders): (Vec<String>, Vec<String>) = folders
+        .into_iter()
+        .partition(|id| !is_held(held.folders, id));
+    retry_documents.extend(held_documents);
+    retry_folders.extend(held_folders);
+    let wanted_folders: Vec<SnapshotFolder> = folder_details
+        .into_iter()
+        .filter(|folder| !is_held(held.folders, &folder.id))
+        .collect();
+    if !documents.is_empty() || !folders.is_empty() {
         let FolderOutcome { gone, conflicts } =
             apply_folders(root, library, store, &folders, &wanted_folders)?;
         for (id, path) in conflicts {
