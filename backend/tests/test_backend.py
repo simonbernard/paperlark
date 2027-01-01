@@ -149,11 +149,7 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
             "INSERT INTO folders (id, library, parent_id, name) VALUES (%s, 'documents', %s, 'Versicherung')",
             (child_id, parent_id),
         )
-        conn.execute(
-            "INSERT INTO memberships (document_id, folder_id, kind, filename) "
-            "VALUES (%s, %s, 'manual', 'Rechnung.pdf')",
-            (document_id, parent_id),
-        )
+        conn.execute("UPDATE documents SET folder_id = %s WHERE id = %s", (parent_id, document_id))
         conn.execute("INSERT INTO analysis_tags (analysis_id, tag) VALUES (%s, 'Telefon')", (run_id,))
         keys = {
             row["key"] for row in conn.execute("SELECT key FROM attribute_keys WHERE builtin").fetchall()
@@ -172,11 +168,13 @@ def test_schema_enforces_facts_document_and_page_invariants(pool):
             for name in ["", "a/b", " Auto", "..", "AUTO"]
         ],
         ("UPDATE folders SET parent_id = %s WHERE id = %s", (child_id, parent_id)),
+        # Names are unique in their place.
         (
-            "INSERT INTO memberships (document_id, folder_id, kind, filename) "
-            "VALUES (%s, %s, 'automatic', 'a/b.pdf')",
-            (document_id, child_id),
+            "INSERT INTO documents (id, content_id, library, filename, folder_id) "
+            "VALUES (%s, %s, 'documents', 'RECHNUNG.pdf', %s)",
+            (uuid4(), content_id, parent_id),
         ),
+        ("UPDATE documents SET placed_by = 'someone' WHERE id = %s", (document_id,)),
         (
             "INSERT INTO documents (id, content_id, library, filename) "
             "VALUES (%s, %s, 'photos', 'x.jpg')",

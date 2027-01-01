@@ -166,7 +166,7 @@ def test_matching_picks_the_fitting_folder(models):
     )
     input = MatchInput(
         document_id=uuid4(), analysis_id=uuid4(), library="documents",
-        knowledge=Knowledge(folders), language="de", manual=frozenset(), rejected=frozenset(),
+        knowledge=Knowledge(folders), language="de", inbox=True, current=None, rejected=frozenset(),
         summary=f"File name: 2024-12-03 Stadtwerke Rechnung.pdf\n\n{INVOICE}",
     )
     answer = timed("matching", lambda: models.generate_json(
@@ -174,7 +174,7 @@ def test_matching_picks_the_fitting_folder(models):
     ))
     choice = choose(input, answer)
     by_path = {folder.id: folder.path for folder in folders}
-    assert [by_path[folder_id] for folder_id in choice.filed] == ["Strom"]
+    assert choice.filed is not None and by_path[choice.filed[0]] == "Strom"
 
 
 def test_embeddings_rank_the_fitting_passage_first(models):

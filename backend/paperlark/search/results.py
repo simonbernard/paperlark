@@ -13,7 +13,6 @@ from uuid import UUID
 from psycopg import Connection
 
 from paperlark.library import folders
-from paperlark.search.conditions import ACTIVE
 
 Row = dict[str, Any]
 PASSAGE_CHARACTERS = 300
@@ -77,25 +76,22 @@ def describe(
     found by meaning."""
     if not ids:
         return []
-    names = {
-        row["id"]: row["filename"]
-        for row in connection.execute("SELECT id, filename FROM documents WHERE id = ANY(%s)", (ids,)).fetchall()
-    }
+    rows = connection.execute(
+        "SELECT id, filename, folder_id FROM documents WHERE id = ANY(%s)", (ids,),
+    ).fetchall()
+    names = {row["id"]: row["filename"] for row in rows}
     paths = {folder.id: folder.path for folder in folders.all_folders(connection)}
-    memberships: dict[UUID, list[Row]] = {}
-    for row in connection.execute(
-        f"SELECT m.document_id, m.folder_id FROM memberships AS m WHERE m.document_id = ANY(%s) AND {ACTIVE}",
-        (ids,),
-    ).fetchall():
-        memberships.setdefault(row["document_id"], []).append(
-            {"id": row["folder_id"], "path": paths.get(row["folder_id"], "")}
-        )
+    # A list for the clients, of at most one folder: a document's one place.
+    places: dict[UUID, list[Row]] = {
+        row["id"]: [{"id": row["folder_id"], "path": paths.get(row["folder_id"], "")}]
+        for row in rows if row["folder_id"] is not None
+    }
     passages = text_passages(connection, ids, tsquery)
     return [
         {
             "id": document_id,
             "filename": names[document_id],
-            "folders": sorted(memberships.get(document_id, []), key=lambda item: item["path"].lower()),
+            "folders": places.get(document_id, []),
             "passage": passages.get(document_id)
             or (chunk_passage(chunks[document_id]) if document_id in chunks else None),
         }

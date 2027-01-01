@@ -1,4 +1,5 @@
-"""The user's folders. A folder's path defines what belongs inside; Paperlark fills it."""
+"""The user's folders. A folder's path defines what belongs inside; Paperlark sorts what
+arrives through the inbox into it."""
 
 from __future__ import annotations
 
@@ -198,41 +199,27 @@ def subtree(connection: Connection[Row], folder_id: UUID) -> list[UUID]:
     return [row["id"] for row in rows]
 
 
-def orphaned_by_deletion(connection: Connection[Row], folder_id: UUID) -> list[UUID]:
-    """Documents and photos that are only in this folder or its subfolders."""
-    ids = subtree(connection, folder_id)
+def documents_in(connection: Connection[Row], folder_id: UUID) -> list[UUID]:
+    """Documents and photos in this folder or its subfolders, not deleted."""
     rows = connection.execute(
-        """
-        SELECT m.document_id FROM memberships AS m
-        JOIN documents AS d ON d.id = m.document_id
-        WHERE m.folder_id = ANY(%s) AND m.kind <> 'rejected' AND NOT m.trashed
-            AND d.deleted_at IS NULL
-        GROUP BY m.document_id
-        HAVING NOT EXISTS (
-            SELECT 1 FROM memberships AS other
-            WHERE other.document_id = m.document_id AND NOT (other.folder_id = ANY(%s))
-                AND other.kind <> 'rejected' AND NOT other.trashed
-        )
-        """,
-        (ids, ids),
+        "SELECT id FROM documents WHERE folder_id = ANY(%s) AND deleted_at IS NULL",
+        (subtree(connection, folder_id),),
     ).fetchall()
-    return [row["document_id"] for row in rows]
+    return [row["id"] for row in rows]
 
 
 def delete(connection: Connection[Row], folder_id: UUID) -> list[UUID]:
-    """Delete a folder and its subfolders.
-
-    Documents and photos found nowhere else go to the trash.
-    """
+    """Delete a folder and its subfolders; the documents and photos in them, only there,
+    go to the trash. Returns them."""
     from paperlark.library import documents
 
     changes.lock(connection)
     get(connection, folder_id)
-    orphans = orphaned_by_deletion(connection, folder_id)
-    for document_id in orphans:
+    inside = documents_in(connection, folder_id)
+    for document_id in inside:
         documents.soft_delete(connection, document_id)
     removed = subtree(connection, folder_id)
     connection.execute("DELETE FROM folders WHERE id = %s", (folder_id,))
     for item in removed:
         changes.record(connection, "folder.deleted", folder_id=item)
-    return orphans
+    return inside

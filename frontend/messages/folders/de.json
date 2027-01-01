@@ -70,7 +70,7 @@
     }
   ],
   "folders_pane_delete_photos": "Seine Fotos kommen in den Papierkorb, wo du sie wiederherstellen kannst.",
-  "folders_pane_delete_documents": "Dokumente, die in keinem anderen Ordner liegen, kommen in den Papierkorb, wo du sie wiederherstellen kannst.",
+  "folders_pane_delete_documents": "Die Dokumente darin kommen in den Papierkorb, wo du sie wiederherstellen kannst.",
   "folders_pane_saved_check": "Gespeichert. Paperlark prüft jetzt, welche Dokumente passen.",
   "folders_pane_what_belongs": "Was gehört hierher?",
   "folders_pane_description_hint": "Paperlark legt Dokumente ab, die zum Namen des Ordners und zu dieser Beschreibung passen.",
@@ -83,7 +83,7 @@
   "folders_pane_deleting": "Wird gelöscht …",
   "folders_new_title": "Neuer Ordner",
   "folders_new_description_photos": "Fotos landen dort, wo du sie ablegst; Fotos ohne Ordner kommen in den Ordner des Monats, in dem sie aufgenommen wurden.",
-  "folders_new_description_documents": "Paperlark füllt Ordner selbst: Es fügt Dokumente hinzu, die zum Namen und zur Beschreibung des Ordners passen.",
+  "folders_new_description_documents": "Paperlark sortiert neue Dokumente aus dem Eingang in den Ordner, zu dessen Name und Beschreibung sie passen.",
   "folders_new_name_placeholder_photos": "z. B. Urlaub",
   "folders_new_name_placeholder_documents": "z. B. Auto",
   "folders_new_what_belongs": "Was gehört hierher? (optional)",

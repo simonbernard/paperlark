@@ -69,7 +69,7 @@ class Tag(Strict):
 
 
 class InFolder(Strict):
-    """Active membership in the folder or one of its subfolders; `path` is for display."""
+    """In the folder or one of its subfolders; `path` is for display."""
 
     kind: Literal["folder"] = "folder"
     folder_id: UUID

@@ -1,11 +1,14 @@
 //! The desktop app's link to the Paperlark server (ARCHITECTURE.md, section 6.7).
 
 pub mod api;
+pub mod deletes;
 pub mod first_sync;
 pub mod ignore;
 pub mod local;
+pub mod names;
 mod place;
 pub mod pull;
+pub mod push;
 pub mod server;
 pub mod setup;
 pub mod state;

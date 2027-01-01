@@ -61,8 +61,17 @@
 
   const pager = new Pager<DocumentItem>(PAGE);
   let query = $state("");
-  // Bumped when the open photo changed, e.g. moved or trashed.
+  // Bumped when the open photo changed, e.g. moved or trashed, and regularly for changes made
+  // elsewhere, e.g. on a synced computer.
   let changes = $state(0);
+  const REFRESH_MS = 15000;
+
+  $effect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") changes += 1;
+    }, REFRESH_MS);
+    return () => clearInterval(timer);
+  });
   // The photo open in the full-screen viewer, from a tile or from the pane's preview.
   let viewing = $state<string | null>(null);
 

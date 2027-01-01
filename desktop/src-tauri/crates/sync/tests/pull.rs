@@ -7,7 +7,7 @@ use paperlark_sync::first_sync::{first_sync, sha256_of};
 use std::collections::HashSet;
 
 use paperlark_sync::pull::{Held, apply_remote, pull, read_remote};
-use paperlark_sync::state::Store;
+use paperlark_sync::state::{Happened, Store};
 use paperlark_sync::{Client, server_url};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param};
@@ -30,12 +30,12 @@ fn document(
     inbox: bool,
     bytes: &[u8],
     revision: i64,
-    memberships: Value,
+    folder: Option<&str>,
 ) -> Value {
     json!({
         "id": id, "filename": filename, "library": "documents", "revision": revision, "inbox": inbox,
         "taken_on": null, "sha256": sha(bytes), "size_bytes": bytes.len(), "deleted": false,
-        "memberships": memberships,
+        "folder_id": folder,
     })
 }
 
@@ -43,19 +43,8 @@ fn folder(id: &str, path: &str) -> Value {
     json!({ "id": id, "library": "documents", "parent_id": null, "name": path, "path": path })
 }
 
-fn invoice_in(folders: &[(&str, &str)], bytes: &[u8], revision: i64) -> Value {
-    let memberships: Vec<Value> = folders
-        .iter()
-        .map(|(id, name)| json!({ "folder_id": id, "filename": name, "kind": "manual" }))
-        .collect();
-    document(
-        INVOICE,
-        "Rechnung.pdf",
-        false,
-        bytes,
-        revision,
-        json!(memberships),
-    )
+fn invoice_in(folder: Option<&str>, filename: &str, bytes: &[u8], revision: i64) -> Value {
+    document(INVOICE, filename, false, bytes, revision, folder)
 }
 
 /// A server that answers the snapshot (change 10) and the first downloads.
@@ -65,9 +54,9 @@ async fn server() -> MockServer {
         "change": 10,
         "folders": [folder("f-haus", "Haus"), folder("f-steuer", "Steuer")],
         "documents": [
-            invoice_in(&[("f-haus", "Rechnung.pdf"), ("f-steuer", "Rechnung.pdf")], b"v1", 1),
-            document(LETTER, "Brief.pdf", false, b"letter", 1, json!([])),
-            document(SCAN, "Scan.pdf", true, b"scan", 1, json!([])),
+            invoice_in(Some("f-haus"), "Rechnung.pdf", b"v1", 1),
+            document(LETTER, "Brief.pdf", false, b"letter", 1, None),
+            document(SCAN, "Scan.pdf", true, b"scan", 1, None),
         ],
     });
     Mock::given(method("GET"))
@@ -154,7 +143,7 @@ fn id_of(path: &Path) -> String {
 }
 
 #[tokio::test]
-async fn renamed_refiled_deleted_and_new_documents_and_a_renamed_folder() {
+async fn renamed_sorted_deleted_and_new_documents_and_a_renamed_folder() {
     let server = server().await;
     let mut synced = synced(&server).await;
     let root = synced.root.path();
@@ -162,17 +151,16 @@ async fn renamed_refiled_deleted_and_new_documents_and_a_renamed_folder() {
     let scan_before = id_of(&root.join("Eingang/Scan.pdf"));
     changes(&server, &[INVOICE, LETTER, SCAN, NEW], &["f-steuer"], json!({
         "documents": [
-            // Renamed, and taken out of Steuer.
-            invoice_in(&[("f-haus", "Rechnung Müller.pdf")], b"v1", 1),
+            // Renamed.
+            invoice_in(Some("f-haus"), "Rechnung Müller.pdf", b"v1", 1),
             // Deleted.
             json!({ "id": LETTER, "filename": "Brief.pdf", "library": "documents", "revision": 1,
                     "inbox": false, "taken_on": null, "sha256": sha(b"letter"), "size_bytes": 6,
-                    "deleted": true, "memberships": [] }),
-            // Filed from the inbox into the folder, which was renamed to Steuern.
-            document(SCAN, "2026-12-30 Steuerbescheid.pdf", false, b"scan", 1,
-                     json!([{ "folder_id": "f-steuer", "filename": "2026-12-30 Steuerbescheid.pdf", "kind": "automatic" }])),
+                    "deleted": true, "folder_id": null }),
+            // Sorted from the inbox into the folder, which was renamed to Steuern.
+            document(SCAN, "2026-12-30 Steuerbescheid.pdf", false, b"scan", 1, Some("f-steuer")),
             // New.
-            document(NEW, "Neu.pdf", false, b"new", 1, json!([])),
+            document(NEW, "Neu.pdf", false, b"new", 1, None),
         ],
         "folders": [folder("f-steuer", "Steuern")],
     })).await;
@@ -195,7 +183,7 @@ async fn renamed_refiled_deleted_and_new_documents_and_a_renamed_folder() {
         "renamed in place, not downloaded again"
     );
     assert!(!root.join("Haus/Rechnung.pdf").exists());
-    assert!(!root.join("Steuer").exists() && !root.join("Steuern/Rechnung.pdf").exists());
+    assert!(!root.join("Steuer").exists());
     assert!(!root.join("Brief.pdf").exists());
     let filed = root.join("Steuern/2026-12-30 Steuerbescheid.pdf");
     assert_eq!(id_of(&filed), scan_before, "moved, not downloaded again");
@@ -208,6 +196,26 @@ async fn renamed_refiled_deleted_and_new_documents_and_a_renamed_folder() {
         "Steuern/2026-12-30 Steuerbescheid.pdf"
     );
     assert_eq!(synced.store.meta("change").unwrap().as_deref(), Some("50"));
+    let mut happened: Vec<(Happened, String)> = synced
+        .store
+        .activity()
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.kind, entry.path))
+        .collect();
+    happened.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        happened,
+        vec![
+            (Happened::Removed, "Brief.pdf".to_owned()),
+            (Happened::Placed, "Haus/Rechnung Müller.pdf".to_owned()),
+            (Happened::Downloaded, "Neu.pdf".to_owned()),
+            (
+                Happened::Placed,
+                "Steuern/2026-12-30 Steuerbescheid.pdf".to_owned()
+            ),
+        ]
+    );
 
     // Nothing new: a round changes nothing.
     let again = pull(
@@ -223,14 +231,20 @@ async fn renamed_refiled_deleted_and_new_documents_and_a_renamed_folder() {
 }
 
 #[tokio::test]
-async fn a_new_version_replaces_the_file_under_all_its_names() {
+async fn a_new_version_replaces_the_file() {
     let server = server().await;
     let mut synced = synced(&server).await;
     let root = synced.root.path();
-    changes(&server, &[INVOICE], &[], json!({
-        "documents": [invoice_in(&[("f-haus", "Rechnung.pdf"), ("f-steuer", "Rechnung.pdf")], b"v2", 2)],
-        "folders": [],
-    })).await;
+    changes(
+        &server,
+        &[INVOICE],
+        &[],
+        json!({
+            "documents": [invoice_in(Some("f-haus"), "Rechnung.pdf", b"v2", 2)],
+            "folders": [],
+        }),
+    )
+    .await;
     serve(&server, INVOICE, b"v2").await;
 
     pull(
@@ -243,13 +257,7 @@ async fn a_new_version_replaces_the_file_under_all_its_names() {
     .await
     .unwrap();
 
-    for name in ["Haus/Rechnung.pdf", "Steuer/Rechnung.pdf"] {
-        assert_eq!(fs::read(root.join(name)).unwrap(), b"v2", "{name}");
-    }
-    assert_eq!(
-        id_of(&root.join("Haus/Rechnung.pdf")),
-        id_of(&root.join("Steuer/Rechnung.pdf"))
-    );
+    assert_eq!(fs::read(root.join("Haus/Rechnung.pdf")).unwrap(), b"v2");
     assert_eq!(synced.store.names_of(INVOICE).unwrap()[0].revision, 2);
 }
 
@@ -266,7 +274,7 @@ async fn a_deleted_folder_goes_but_a_file_paperlark_doesnt_know_stays() {
         &["f-haus", "f-steuer"],
         json!({
             // Both folders deleted; the invoice now lies in the root.
-            "documents": [invoice_in(&[], b"v1", 1)],
+            "documents": [invoice_in(None, "Rechnung.pdf", b"v1", 1)],
             "folders": [],
         }),
     )
@@ -288,7 +296,6 @@ async fn a_deleted_folder_goes_but_a_file_paperlark_doesnt_know_stays() {
         "empty but for an ignored file: removed"
     );
     assert_eq!(fs::read(root.join("Steuer/Notiz.txt")).unwrap(), b"mine");
-    assert!(!root.join("Steuer/Rechnung.pdf").exists());
     assert!(synced.store.folders().unwrap().is_empty());
 }
 
@@ -303,7 +310,7 @@ async fn only_the_letter_case_changes() {
         &[LETTER],
         &[],
         json!({
-            "documents": [document(LETTER, "BRIEF.pdf", false, b"letter", 1, json!([]))],
+            "documents": [document(LETTER, "BRIEF.pdf", false, b"letter", 1, None)],
             "folders": [],
         }),
     )
@@ -338,7 +345,7 @@ async fn a_new_version_under_a_name_in_other_letter_case() {
         &[LETTER],
         &[],
         json!({
-            "documents": [document(LETTER, "BRIEF.pdf", false, b"letter v2", 2, json!([]))],
+            "documents": [document(LETTER, "BRIEF.pdf", false, b"letter v2", 2, None)],
             "folders": [],
         }),
     )
@@ -375,8 +382,8 @@ async fn a_failing_document_does_not_hold_up_the_others_and_is_tried_again() {
         &[],
         json!({
             "documents": [
-                document(LETTER, "Brief neu.pdf", false, b"letter", 1, json!([])),
-                document(NEW, "Neu.pdf", false, b"new", 1, json!([])),
+                document(LETTER, "Brief neu.pdf", false, b"letter", 1, None),
+                document(NEW, "Neu.pdf", false, b"new", 1, None),
             ],
             "folders": [],
         }),
@@ -440,7 +447,7 @@ async fn a_file_in_the_way_is_skipped_until_it_is_gone() {
         &[NEW],
         &[],
         json!({
-            "documents": [document(NEW, "Neu.pdf", false, b"new", 1, json!([]))],
+            "documents": [document(NEW, "Neu.pdf", false, b"new", 1, None)],
             "folders": [],
         }),
     )
@@ -513,8 +520,7 @@ async fn a_folder_whose_new_name_is_taken_stays_until_the_name_is_free() {
     .await
     .unwrap();
     assert_eq!(first.skipped, vec!["Archiv".to_owned()]);
-    assert!(root.join("Steuer/Rechnung.pdf").exists());
-    assert!(!root.join("Archiv/Rechnung.pdf").exists());
+    assert!(root.join("Steuer").is_dir());
     assert_eq!(synced.store.folders().unwrap()["f-steuer"], "Steuer");
 
     fs::remove_dir_all(root.join("Archiv")).unwrap();
@@ -527,7 +533,7 @@ async fn a_folder_whose_new_name_is_taken_stays_until_the_name_is_free() {
     )
     .await
     .unwrap();
-    assert!(root.join("Archiv/Rechnung.pdf").exists());
+    assert!(root.join("Archiv").is_dir() && !root.join("Archiv/Notiz.txt").exists());
     assert!(!root.join("Steuer").exists());
 }
 
@@ -541,7 +547,7 @@ async fn the_inbox_folder_keeps_its_name_when_the_language_changes() {
         &[NEW],
         &[],
         json!({
-            "documents": [document(NEW, "Neu.pdf", true, b"new", 1, json!([]))],
+            "documents": [document(NEW, "Neu.pdf", true, b"new", 1, None)],
             "folders": [],
         }),
     )
@@ -570,10 +576,16 @@ async fn what_the_user_changed_is_left_alone_and_tried_again_later() {
     // The user edited the invoice and renamed the folder Steuer; the server has a new version
     // of it and renamed the folder too.
     fs::write(root.join("Haus/Rechnung.pdf"), b"local edit").unwrap();
-    changes(&server, &[INVOICE], &["f-steuer"], json!({
-        "documents": [invoice_in(&[("f-haus", "Rechnung.pdf"), ("f-steuer", "Rechnung.pdf")], b"v2", 2)],
-        "folders": [folder("f-steuer", "Steuern")],
-    })).await;
+    changes(
+        &server,
+        &[INVOICE],
+        &["f-steuer"],
+        json!({
+            "documents": [invoice_in(Some("f-haus"), "Rechnung.pdf", b"v2", 2)],
+            "folders": [folder("f-steuer", "Steuern")],
+        }),
+    )
+    .await;
     serve(&server, INVOICE, b"v2").await;
 
     let documents: HashSet<String> = [INVOICE.to_owned()].into();
@@ -581,6 +593,7 @@ async fn what_the_user_changed_is_left_alone_and_tried_again_later() {
     let held = Held {
         documents: Some(&documents),
         folders: Some(&folders),
+        new_documents: false,
     };
     let remote = read_remote(&synced.client, &mut synced.store)
         .await
@@ -609,4 +622,48 @@ async fn what_the_user_changed_is_left_alone_and_tried_again_later() {
         .await
         .unwrap();
     assert!(!again.is_empty());
+}
+
+#[tokio::test]
+async fn new_documents_wait_while_an_upload_could_not_be_asked_about() {
+    let server = server().await;
+    let mut synced = synced(&server).await;
+    let root = synced.root.path();
+    // A new document, maybe what became of a file the user uploaded from here.
+    changes(
+        &server,
+        &[NEW],
+        &[],
+        json!({
+            "documents": [document(NEW, "Neu.pdf", false, b"new", 1, None)],
+            "folders": [],
+        }),
+    )
+    .await;
+    serve(&server, NEW, b"new").await;
+
+    let remote = read_remote(&synced.client, &mut synced.store)
+        .await
+        .unwrap();
+    let held = Held {
+        new_documents: true,
+        ..Held::default()
+    };
+    apply_remote(
+        &synced.client,
+        root,
+        "documents",
+        "Eingang",
+        &mut synced.store,
+        remote,
+        &held,
+    )
+    .await
+    .unwrap();
+
+    assert!(!root.join("Neu.pdf").exists());
+    let again = read_remote(&synced.client, &mut synced.store)
+        .await
+        .unwrap();
+    assert!(!again.is_empty(), "tried again next round");
 }

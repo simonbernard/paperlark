@@ -62,14 +62,13 @@
   "desktop_folders_checking": "Ordner wird geprüft …",
   "desktop_folders_pick_documents": "Ordner für Dokumente",
   "desktop_folders_pick_photos": "Ordner für Fotos",
-  "desktop_folders_hint_documents": "Deine Ordner erscheinen hier als Verzeichnisse. Liegt ein Dokument in mehreren Ordnern, belegt es trotzdem nur einmal Platz. Neue Dateien, die du hier ablegst, lädt Paperlark hoch.",
+  "desktop_folders_hint_documents": "Deine Ordner erscheinen hier als Verzeichnisse, jedes Dokument als eine Datei in seinem Ordner. Neue Dateien, die du hier ablegst, lädt Paperlark hoch.",
   "desktop_folders_hint_photos": "Deine Mediathek: Datumsordner wie 2025/2025-07 und deine eigenen Fotoordner.",
   "desktop_error_folder_missing": "Diesen Ordner gibt es nicht mehr.",
   "desktop_error_folder_not_writable": "Paperlark kann in diesen Ordner nicht schreiben.",
   "desktop_error_folder_nested": "Die Ordner für Dokumente und Fotos dürfen nicht ineinander liegen. Wähle zwei getrennte Ordner.",
   "desktop_error_folder_on_network": "Dieser Ordner liegt auf einem Netzlaufwerk, wo Änderungen nicht zuverlässig bemerkt werden. Wähle einen Ordner auf diesem Computer.",
   "desktop_error_folder_in_cloud": "{service} synchronisiert diesen Ordner bereits, und zwei Sync-Dienste kämen sich in die Quere. Wähle einen Ordner außerhalb davon.",
-  "desktop_error_folder_no_hard_links": "Dieses Laufwerk unterstützt keine Hardlinks, die Paperlark braucht, um ein Dokument in mehreren Ordnern abzulegen. Wähle einen Ordner auf einem anderen Laufwerk.",
   "desktop_error_folder_not_empty": [
     {
       "declarations": [
@@ -118,78 +117,65 @@
       }
     }
   ],
-  "desktop_sync_skipped": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "An einer Stelle liegt schon etwas, das Paperlark nicht kennt. Paperlark lässt es unangetastet und versucht es weiter: {paths}",
-        "countPlural=other": "An {count} Stellen liegt schon etwas, das Paperlark nicht kennt. Paperlark lässt es unangetastet und versucht es weiter: {paths}"
-      }
-    }
-  ],
-  "desktop_sync_mirror_note": "Vorerst ist der lokale Ordner ein Spiegel der Bibliothek. Was du dort änderst, lädt Paperlark erst mit einer späteren Version hoch.",
   "desktop_error_local_file_failed": "Eine Datei konnte auf diesem Computer nicht geschrieben werden, etwa weil der Speicher voll ist.",
   "desktop_error_download_damaged": "Ein Download kam beschädigt an. Versuche es noch einmal.",
   "desktop_sync_offline": "Der Server ist gerade nicht erreichbar. Paperlark versucht es weiter.",
-  "desktop_sync_failed": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "Ein Dokument konnte noch nicht übernommen werden, Paperlark versucht es weiter: {names}",
-        "countPlural=other": "{count} Dokumente konnten noch nicht übernommen werden, Paperlark versucht es weiter: {names}"
-      }
-    }
-  ],
-  "desktop_sync_changes": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "Eine lokale Änderung erkannt. Das Hochladen folgt in einer späteren Version.",
-        "countPlural=other": "{count} lokale Änderungen erkannt. Das Hochladen folgt in einer späteren Version."
-      }
-    }
-  ],
-  "desktop_sync_change_new_file": "Neu: {path}",
-  "desktop_sync_change_copy": "Kopie: {path}",
-  "desktop_sync_change_edited": "Geändert: {path}",
-  "desktop_sync_change_moved": "Verschoben: {from} → {to}",
-  "desktop_sync_change_filed_also": "Zusätzlich abgelegt: {path}",
-  "desktop_sync_change_deleted": "Gelöscht: {path}",
-  "desktop_sync_change_new_folder": "Neuer Ordner: {path}",
-  "desktop_sync_change_more": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "und eine weitere",
-        "countPlural=other": "und {count} weitere"
-      }
-    }
-  ],
   "desktop_error_sync_folder_missing": "Der Sync-Ordner ist nicht da, etwa weil sein Laufwerk nicht verbunden ist. Paperlark wartet, bis er wieder erreichbar ist, und löscht bis dahin nichts.",
   "desktop_error_sync_folder_replaced": "An der Stelle des Sync-Ordners liegt jetzt ein anderer Ordner, etwa aus einem Backup. Paperlark ändert dort nichts. Wähle ihn unter Ordner erneut, wenn er synchronisiert werden soll.",
-  "desktop_sync_change_library": "Verschoben nach {library}: {path}"
+  "desktop_sync_uploading": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Eine neue Datei ist hochgeladen, Paperlark verarbeitet sie gerade.",
+        "countPlural=other": "{count} neue Dateien sind hochgeladen, Paperlark verarbeitet sie gerade."
+      }
+    }
+  ],
+  "desktop_sync_everything_gone": "Alle Dateien sind aus diesem Ordner verschwunden. Paperlark löscht nichts auf dem Server, bevor du entscheidest.",
+  "desktop_sync_delete_on_server": "Auf dem Server löschen",
+  "desktop_sync_restore": "Wiederherstellen",
+  "desktop_nav_attention": "Braucht dich",
+  "desktop_nav_activity": "Verlauf",
+  "desktop_sync_attention": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Eine Datei braucht dich.",
+        "countPlural=other": "{count} Dateien brauchen dich."
+      }
+    }
+  ],
+  "desktop_sync_everything_gone_short": "Alle Dateien sind aus diesem Ordner verschwunden.",
+  "desktop_sync_show": "Anzeigen",
+  "desktop_attention_none": "Nichts zu tun. Was der Abgleich nicht selbst lösen kann, steht hier.",
+  "desktop_attention_in_the_way": "Hier liegt eine Datei, die Paperlark nicht kennt. Die Änderung vom Server wartet, bis sie weg ist.",
+  "desktop_attention_not_sent": "Wird bei jedem Abgleich erneut versucht.",
+  "desktop_attention_refused_again": "Paperlark versucht es erneut, sobald sich die Datei ändert.",
+  "desktop_attention_no_file": "Ohne Datei",
+  "desktop_attention_retry": "Erneut versuchen",
+  "desktop_attention_trash": "In den Papierkorb",
+  "desktop_show_in_folder": "Im Ordner zeigen",
+  "desktop_open_in_web": "Im Web öffnen",
+  "desktop_activity_none": "Noch nichts passiert. Hier erscheint, was der Abgleich hoch- und herunterlädt, verschiebt und löscht.",
+  "desktop_activity_uploaded": "Hochgeladen",
+  "desktop_activity_sent": "Neue Fassung hochgeladen",
+  "desktop_activity_moved": "Umbenannt oder verschoben",
+  "desktop_activity_deleted": "Gelöscht",
+  "desktop_activity_downloaded": "Vom Server geholt",
+  "desktop_activity_updated": "Neue Fassung vom Server",
+  "desktop_activity_placed": "Auf dem Server verschoben oder einsortiert",
+  "desktop_activity_removed": "Auf dem Server gelöscht",
+  "desktop_error_upload_refused": "Der Server hat die Datei nicht angenommen."
 }

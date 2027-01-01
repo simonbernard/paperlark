@@ -104,9 +104,9 @@ class ApiTestCase(unittest.TestCase):
         with self.pool.connection() as connection:
             connection.execute("DELETE FROM uploads")
             connection.execute("DELETE FROM jobs")
-            connection.execute("DELETE FROM memberships")
-            connection.execute("DELETE FROM folders")
+            connection.execute("DELETE FROM rejections")
             connection.execute("DELETE FROM documents")
+            connection.execute("DELETE FROM folders")
             connection.execute("DELETE FROM contents")
             connection.execute("DELETE FROM attribute_keys WHERE NOT builtin")
             connection.execute("DELETE FROM settings")

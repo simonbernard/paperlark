@@ -1,8 +1,8 @@
 """What Paperlark knows about the user's folders, and when a document must be matched again.
 
 The knowledge is everything the match prompt shows about the folders: paths,
-descriptions, a profile learned from what the user filed by hand, and example
-file names. Two fingerprints summarize it. A match stores the fingerprints it
+descriptions, a profile learned from the documents in them, and example file
+names. Two fingerprints summarize it. A match stores the fingerprints it
 saw; comparing them with the current ones tells exactly which documents are
 stale, whatever the order in which changes and matches commit.
 """
@@ -29,7 +29,7 @@ EXAMPLES = 3
 
 @dataclass(frozen=True)
 class Profile:
-    """What the user typically filed by hand into a folder, most frequent first."""
+    """What typically lives in a folder, most frequent first."""
 
     partners: tuple[tuple[str, int], ...] = ()
     document_types: tuple[tuple[str, int], ...] = ()
@@ -54,7 +54,7 @@ class Knowledge:
 
     @property
     def definitions(self) -> str:
-        """Fingerprint of what the user defined: changes match every document again."""
+        """Fingerprint of what the user defined: changes match open documents again."""
         return digest([(str(folder.id), folder.path, folder.description) for folder in self.folders])
 
     @property
@@ -91,21 +91,20 @@ def digest(value: Any) -> str:
     ).hexdigest()
 
 
-# Active manual memberships of documents that are not deleted: what the user confirmed.
-CONFIRMED_FROM = "memberships AS m JOIN documents AS d ON d.id = m.document_id"
-CONFIRMED_WHERE = (
-    "m.kind = 'manual' AND NOT m.trashed AND d.deleted_at IS NULL AND d.library = 'documents'"
-)
+# The documents in folders, whoever put them there: a placement the user leaves is accepted,
+# one they correct leaves the folder.
+FILED = "documents AS d"
+FILED_WHERE = "d.folder_id IS NOT NULL AND d.deleted_at IS NULL AND d.library = 'documents'"
 
 
 def counted(connection: Connection[Row], value_sql: str, joins: str, limit: int) -> dict[UUID, tuple[tuple[str, int], ...]]:
     rows = connection.execute(
         f"""
-        SELECT m.folder_id, {value_sql} AS value, count(*) AS count
-        FROM {CONFIRMED_FROM} {joins}
-        WHERE {CONFIRMED_WHERE}
-        GROUP BY m.folder_id, value
-        ORDER BY m.folder_id, count(*) DESC, value
+        SELECT d.folder_id, {value_sql} AS value, count(*) AS count
+        FROM {FILED} {joins}
+        WHERE {FILED_WHERE}
+        GROUP BY d.folder_id, value
+        ORDER BY d.folder_id, count(*) DESC, value
         """
     ).fetchall()
     result: dict[UUID, list[tuple[str, int]]] = {}
@@ -139,14 +138,14 @@ def profiles(connection: Connection[Row]) -> dict[UUID, Profile]:
 
 
 def examples(connection: Connection[Row]) -> dict[UUID, tuple[str, ...]]:
-    """The names of the documents the user filed last, per folder."""
+    """The names of the documents placed last, per folder."""
     rows = connection.execute(
         f"""
         SELECT folder_id, filename FROM (
-            SELECT m.folder_id, m.filename, row_number() OVER (
-                PARTITION BY m.folder_id ORDER BY m.updated_at DESC, m.document_id
+            SELECT d.folder_id, d.filename, row_number() OVER (
+                PARTITION BY d.folder_id ORDER BY d.placed_at DESC, d.id
             ) AS n
-            FROM {CONFIRMED_FROM} WHERE {CONFIRMED_WHERE}
+            FROM {FILED} WHERE {FILED_WHERE}
         ) AS recent WHERE n <= %s
         ORDER BY folder_id, n
         """,
@@ -163,15 +162,15 @@ def load(connection: Connection[Row]) -> Knowledge:
 
 
 def stale(connection: Connection[Row], knowledge: Knowledge) -> list[UUID]:
-    """Documents to match again: never matched, other definitions, or open with other knowledge."""
+    """Documents to match again: in the inbox or open, and never matched or matched with
+    other folders. Filed documents are never matched again: Paperlark does not move them."""
     rows = connection.execute(
         f"""
         SELECT d.id FROM documents AS d
-        WHERE {matchable_condition()} AND (
-            d.matched_definitions IS DISTINCT FROM %s
-            OR (({open_condition()}) AND d.matched_knowledge IS DISTINCT FROM %s)
+        WHERE {matchable_condition()} AND (d.inbox OR ({open_condition()})) AND (
+            d.matched_definitions IS DISTINCT FROM %s OR d.matched_knowledge IS DISTINCT FROM %s
         )
-        ORDER BY ({open_condition()}) DESC, d.id
+        ORDER BY d.inbox DESC, d.id
         """,
         (knowledge.definitions, knowledge.fingerprint),
     ).fetchall()

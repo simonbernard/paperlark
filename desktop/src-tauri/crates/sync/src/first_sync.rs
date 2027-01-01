@@ -10,7 +10,7 @@ use futures_util::{StreamExt, stream};
 use sha2::{Digest, Sha256};
 
 use crate::api::{Client, Snapshot, SnapshotDocument};
-use crate::place::{DOWNLOADS, fetch, link};
+use crate::place::{DOWNLOADS, fetch, put};
 use crate::state::Store;
 
 /// Where downloads wait until they are complete and checked; ignored by the sync (leading dot),
@@ -130,7 +130,7 @@ pub async fn first_sync(
     while let Some((document, targets, source)) = arrivals.next().await {
         let (source, downloaded) = source?;
         let skipped_before = outcome.skipped.len();
-        let names = link(root, document, &targets, &source, &[], &mut outcome.skipped)?;
+        let names = put(root, document, &targets, &source, &[], &mut outcome.skipped)?;
         if outcome.skipped.len() > skipped_before {
             retry.push(document.id.clone());
         }
@@ -164,7 +164,7 @@ pub async fn first_sync(
 
 type Targets = Vec<(String, Option<String>)>;
 
-/// A document's file, from disk or downloaded, ready to be linked under its names.
+/// A document's file, from disk or downloaded, ready to be moved into its place.
 async fn arrive<'a>(
     client: &Client,
     temporary: &Path,
@@ -214,7 +214,7 @@ fn make_folders(
         .collect())
 }
 
-/// Where a document's names go: one per folder, else the inbox folder or the root.
+/// Where a document's file goes: its folder, else the inbox folder or the root.
 fn targets(
     document: &SnapshotDocument,
     folders: &HashMap<String, String>,
@@ -227,28 +227,21 @@ fn targets(
         .collect()
 }
 
-/// The paths the server gives a document's names, before making them unique on this disk.
+/// The path the server gives a document's file, before making it unique on this disk: one,
+/// or none while its folder is not known here.
 pub(crate) fn wanted_paths(
     document: &SnapshotDocument,
     folders: &HashMap<String, String>,
     inbox: &str,
 ) -> Vec<(String, Option<String>)> {
-    if !document.memberships.is_empty() {
-        document
-            .memberships
-            .iter()
-            .filter_map(|membership| {
-                let folder = folders.get(&membership.folder_id)?;
-                Some((
-                    format!("{folder}/{}", membership.filename),
-                    Some(membership.folder_id.clone()),
-                ))
-            })
-            .collect()
-    } else if document.inbox {
-        vec![(format!("{inbox}/{}", document.filename), None)]
-    } else {
-        vec![(document.filename.clone(), None)]
+    match &document.folder_id {
+        Some(id) => folders
+            .get(id)
+            .map(|folder| (format!("{folder}/{}", document.filename), Some(id.clone())))
+            .into_iter()
+            .collect(),
+        None if document.inbox => vec![(format!("{inbox}/{}", document.filename), None)],
+        None => vec![(document.filename.clone(), None)],
     }
 }
 

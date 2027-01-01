@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Raised whenever the tables change; an older database is rebuilt by a first sync.
-const VERSION: i64 = 2;
+const VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE names (
@@ -27,10 +27,23 @@ CREATE TABLE folders (
     identity  TEXT NOT NULL
 );
 CREATE TABLE uploads (
-    upload_id TEXT PRIMARY KEY,
-    path      TEXT NOT NULL,
+    path      TEXT PRIMARY KEY,
+    upload_id TEXT,
+    state     TEXT NOT NULL,
+    identity  TEXT NOT NULL,
+    size      INTEGER NOT NULL,
+    modified  INTEGER NOT NULL,
     sha256    TEXT NOT NULL,
-    started   INTEGER NOT NULL
+    started   INTEGER NOT NULL,
+    document  TEXT,
+    code      TEXT
+);
+CREATE TABLE activity (
+    id        INTEGER PRIMARY KEY,
+    at        INTEGER NOT NULL,
+    kind      TEXT NOT NULL,
+    path      TEXT NOT NULL,
+    document  TEXT
 );
 CREATE TABLE journal (
     id              INTEGER PRIMARY KEY,
@@ -58,6 +71,111 @@ pub struct Name {
     pub revision: i64,
 }
 
+/// A new file sent to the server, until it is a document; or one the server refused, until
+/// it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    /// Where the file was when it was sent, relative to the sync folder.
+    pub path: String,
+    pub upload_id: Option<String>,
+    pub state: UploadState,
+    pub identity: String,
+    pub size: i64,
+    /// Nanoseconds since 1970.
+    pub modified: i64,
+    /// Of the bytes sent.
+    pub sha256: String,
+    /// Seconds since 1970.
+    pub started: i64,
+    /// The document it is a new version of; none for a new file.
+    pub document: Option<String>,
+    /// Why the server refused it: its error code.
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadState {
+    /// Sent; the server is making a document of it.
+    Pending,
+    /// The server refused it, e.g. a format it doesn't support; sent again once it changes.
+    Rejected,
+}
+
+impl UploadState {
+    fn name(self) -> &'static str {
+        match self {
+            UploadState::Pending => "pending",
+            UploadState::Rejected => "rejected",
+        }
+    }
+}
+
+/// What the sync did, as the Activity page lists it (SYNC.md, section 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Happened {
+    /// A new file became a document.
+    Uploaded,
+    /// The new content of a document was sent.
+    Sent,
+    /// Renamed or moved by the user, sent.
+    Moved,
+    /// Deleted by the user, sent.
+    Deleted,
+    /// A new document came from the server.
+    Downloaded,
+    /// New content came from the server.
+    Updated,
+    /// Renamed or moved on the server, e.g. sorted from the inbox.
+    Placed,
+    /// Deleted on the server.
+    Removed,
+}
+
+impl Happened {
+    fn name(self) -> &'static str {
+        match self {
+            Happened::Uploaded => "uploaded",
+            Happened::Sent => "sent",
+            Happened::Moved => "moved",
+            Happened::Deleted => "deleted",
+            Happened::Downloaded => "downloaded",
+            Happened::Updated => "updated",
+            Happened::Placed => "placed",
+            Happened::Removed => "removed",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [
+            Happened::Uploaded,
+            Happened::Sent,
+            Happened::Moved,
+            Happened::Deleted,
+            Happened::Downloaded,
+            Happened::Updated,
+            Happened::Placed,
+            Happened::Removed,
+        ]
+        .into_iter()
+        .find(|kind| kind.name() == name)
+    }
+}
+
+/// One entry of the activity.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Activity {
+    /// Seconds since 1970.
+    pub at: i64,
+    pub kind: Happened,
+    /// Relative to the sync folder.
+    pub path: String,
+    pub document: Option<String>,
+}
+
+/// How many entries the activity keeps.
+const ACTIVITY: i64 = 200;
+
 pub struct Store {
     db: Connection,
 }
@@ -69,11 +187,23 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version != VERSION {
+        // Version 3 lacked the document of an upload that is a new version, version 4 the
+        // reason of a refused one and the activity.
+        if version == 3 || version == 4 {
+            if version == 3 {
+                db.execute_batch("ALTER TABLE uploads ADD COLUMN document TEXT")?;
+            }
+            db.execute_batch(
+                "ALTER TABLE uploads ADD COLUMN code TEXT;
+                 CREATE TABLE activity (id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+                     kind TEXT NOT NULL, path TEXT NOT NULL, document TEXT);",
+            )?;
+            db.pragma_update(None, "user_version", VERSION)?;
+        } else if version != VERSION {
             db.execute_batch(
                 "DROP TABLE IF EXISTS names; DROP TABLE IF EXISTS folders;
                  DROP TABLE IF EXISTS uploads; DROP TABLE IF EXISTS journal;
-                 DROP TABLE IF EXISTS meta;",
+                 DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS activity;",
             )?;
             db.execute_batch(SCHEMA)?;
             db.pragma_update(None, "user_version", VERSION)?;
@@ -98,6 +228,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn remove_meta(&self, key: &str) -> rusqlite::Result<()> {
+        self.db.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     /// A list kept in meta, e.g. the documents a round should try again; empty if unset.
     pub fn list(&self, key: &str) -> rusqlite::Result<Vec<String>> {
         Ok(self
@@ -117,7 +252,7 @@ impl Store {
     pub fn clear(&self) -> rusqlite::Result<()> {
         self.db.execute_batch(
             "DELETE FROM names; DELETE FROM folders; DELETE FROM uploads;
-             DELETE FROM journal; DELETE FROM meta;",
+             DELETE FROM journal; DELETE FROM meta; DELETE FROM activity;",
         )
     }
 
@@ -253,6 +388,100 @@ impl Store {
         transaction.commit()
     }
 
+    pub fn put_upload(&self, upload: &Upload) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO uploads (path, upload_id, state, identity, size, modified, sha256, started,
+                                  document, code)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (path) DO UPDATE SET upload_id = excluded.upload_id,
+                 state = excluded.state, identity = excluded.identity, size = excluded.size,
+                 modified = excluded.modified, sha256 = excluded.sha256,
+                 started = excluded.started, document = excluded.document, code = excluded.code",
+            params![
+                upload.path, upload.upload_id, upload.state.name(), upload.identity, upload.size,
+                upload.modified, upload.sha256, upload.started, upload.document, upload.code
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn uploads(&self) -> rusqlite::Result<Vec<Upload>> {
+        let mut statement = self.db.prepare(
+            "SELECT path, upload_id, state, identity, size, modified, sha256, started, document,
+                    code
+             FROM uploads ORDER BY path",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let state: String = row.get(2)?;
+            Ok(Upload {
+                path: row.get(0)?,
+                upload_id: row.get(1)?,
+                state: if state == "rejected" {
+                    UploadState::Rejected
+                } else {
+                    UploadState::Pending
+                },
+                identity: row.get(3)?,
+                size: row.get(4)?,
+                modified: row.get(5)?,
+                sha256: row.get(6)?,
+                started: row.get(7)?,
+                document: row.get(8)?,
+                code: row.get(9)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn remove_upload(&self, path: &str) -> rusqlite::Result<()> {
+        self.db
+            .execute("DELETE FROM uploads WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
+    /// Adds an entry to the activity; the oldest beyond the last 200 go.
+    pub fn record(
+        &self,
+        kind: Happened,
+        path: &str,
+        document: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO activity (at, kind, path, document) VALUES (?1, ?2, ?3, ?4)",
+            params![crate::first_sync::now(), kind.name(), path, document],
+        )?;
+        self.db.execute(
+            "DELETE FROM activity WHERE id <= (SELECT id FROM activity ORDER BY id DESC
+                                               LIMIT 1 OFFSET ?1)",
+            [ACTIVITY],
+        )?;
+        Ok(())
+    }
+
+    /// The activity, newest first.
+    pub fn activity(&self) -> rusqlite::Result<Vec<Activity>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT at, kind, path, document FROM activity ORDER BY id DESC")?;
+        let rows = statement.query_map([], |row| {
+            let kind: String = row.get(1)?;
+            Ok((row.get(0)?, kind, row.get(2)?, row.get(3)?))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (at, kind, path, document) = row?;
+            if let Some(kind) = Happened::from_name(&kind) {
+                entries.push(Activity {
+                    at,
+                    kind,
+                    path,
+                    document,
+                });
+            }
+        }
+        Ok(entries)
+    }
+
     /// How many documents and names the base holds.
     pub fn counts(&self) -> rusqlite::Result<(i64, i64)> {
         self.db.query_row(
@@ -303,5 +532,44 @@ mod tests {
         store.clear().unwrap();
         assert_eq!(store.counts().unwrap(), (0, 0));
         assert_eq!(store.meta("change").unwrap(), None);
+    }
+
+    #[test]
+    fn a_base_of_version_3_or_4_is_kept() {
+        for (version, drop) in [(3, "ALTER TABLE uploads DROP COLUMN document;"), (4, "")] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("documents.sqlite");
+            {
+                let mut store = Store::open(&file).unwrap();
+                store.put_names(&[name("b.pdf", "d2")]).unwrap();
+                store
+                    .db
+                    .execute_batch(&format!(
+                        "DROP TABLE activity; ALTER TABLE uploads DROP COLUMN code; {drop}
+                         PRAGMA user_version = {version};"
+                    ))
+                    .unwrap();
+            }
+            let store = Store::open(&file).unwrap();
+            assert_eq!(store.counts().unwrap(), (1, 1));
+            assert_eq!(store.uploads().unwrap(), vec![]);
+            store.record(Happened::Moved, "b.pdf", Some("d2")).unwrap();
+            assert_eq!(store.activity().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_activity_keeps_the_newest_200() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("documents.sqlite")).unwrap();
+        for index in 0..205 {
+            store
+                .record(Happened::Uploaded, &format!("{index}.pdf"), None)
+                .unwrap();
+        }
+        let activity = store.activity().unwrap();
+        assert_eq!(activity.len(), 200);
+        assert_eq!(activity[0].path, "204.pdf");
+        assert_eq!(activity[199].path, "5.pdf");
     }
 }

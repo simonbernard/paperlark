@@ -1,4 +1,5 @@
-"""Documents, step 7: match the document with the user's folders; inbox documents without one go to the root."""
+"""Documents, step 7: match the document with the user's folders; an inbox document goes into
+the folder that fits, or the root."""
 
 from __future__ import annotations
 
@@ -20,11 +21,12 @@ class Matched:
 
 
 class MatchSummary(Summary):
-    folders: list[str]
+    # Where the document is afterwards; none for the root or the inbox.
+    folder: str | None = None
     suggested: list[str]
     new_folder: str | None = None
-    added: int
-    removed: int
+    # Whether this match put an inbox document into its folder.
+    placed: bool
     outdated: bool
 
 

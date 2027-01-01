@@ -286,15 +286,9 @@ pub struct SnapshotDocument {
     /// In the trash; only details name deleted documents, the snapshot leaves them out.
     #[serde(default)]
     pub deleted: bool,
-    /// Manual and automatic ones; rejected and trashed ones are left out.
-    pub memberships: Vec<Membership>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Membership {
-    pub folder_id: String,
-    /// The document's name in that folder; differs from `filename` after a " (2)".
-    pub filename: String,
+    /// Its one place: a folder, or none for the root (or the inbox).
+    #[serde(default)]
+    pub folder_id: Option<String>,
 }
 
 impl Client {
@@ -356,5 +350,229 @@ impl Client {
         let body = json!({ "document_ids": documents, "folder_ids": folders });
         self.send(self.request(Method::POST, "api/sync/details").json(&body))
             .await
+    }
+}
+
+/// How long sending one file may take; the usual timeout would end large uploads.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Where a file goes: a new document of a library, in a folder (its path), the inbox, or the
+/// root; or a new version of a document, whose name and folders stay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadTarget {
+    New {
+        library: String,
+        folder: Option<String>,
+        inbox: bool,
+    },
+    Version {
+        document: String,
+        /// The revision the new version is based on; the server refuses it if the document
+        /// changed since (409 `revision_conflict`).
+        expected_revision: i64,
+    },
+}
+
+/// An upload the server received, as `GET /api/uploads/{id}` describes it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UploadStatus {
+    pub upload_id: String,
+    /// received, processing, filed, or failed.
+    pub state: String,
+    /// The document it became, once the server registered it.
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<StepStatus>,
+}
+
+/// One step of processing an upload; a failed one names why.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StepStatus {
+    #[serde(default)]
+    pub error_code: Option<String>,
+}
+
+impl Client {
+    /// Creates a folder; `library` only for one without a parent.
+    pub async fn create_folder(
+        &self,
+        name: &str,
+        parent: Option<&str>,
+        library: &str,
+    ) -> Result<SnapshotFolder> {
+        let body = match parent {
+            Some(parent) => json!({ "name": name, "parent_id": parent }),
+            None => json!({ "name": name, "library": library }),
+        };
+        self.send(self.request(Method::POST, "api/folders").json(&body))
+            .await
+    }
+
+    /// Sends a new file, read as it goes; returns the upload and the SHA-256 of the bytes sent.
+    /// `modified` is when the file last changed, in nanoseconds since 1970.
+    pub async fn upload(
+        &self,
+        file: &std::path::Path,
+        filename: &str,
+        target: &UploadTarget,
+        modified: i64,
+    ) -> Result<(UploadStatus, String)> {
+        use futures_util::TryStreamExt;
+        use sha2::{Digest, Sha256};
+        use std::sync::{Arc, Mutex};
+
+        let opened = tokio::fs::File::open(file)
+            .await
+            .map_err(|error| Error::Local(error.to_string()))?;
+        let size = opened
+            .metadata()
+            .await
+            .map_err(|error| Error::Local(error.to_string()))?
+            .len();
+        let hash = Arc::new(Mutex::new(Sha256::new()));
+        let hashing = Arc::clone(&hash);
+        let stream = tokio_util::io::ReaderStream::new(opened).inspect_ok(move |chunk| {
+            hashing.lock().expect("not poisoned").update(chunk);
+        });
+
+        let mut url = self
+            .base
+            .join("api/uploads")
+            .expect("API paths are relative");
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("filename", filename);
+            match target {
+                UploadTarget::New {
+                    library,
+                    folder,
+                    inbox,
+                } => {
+                    query.append_pair("library", library);
+                    if let Some(folder) = folder {
+                        query.append_pair("folder", folder);
+                    }
+                    if *inbox {
+                        query.append_pair("inbox", "true");
+                    }
+                }
+                UploadTarget::Version {
+                    document,
+                    expected_revision,
+                } => {
+                    query.append_pair("document_id", checked_id(document)?);
+                    query.append_pair("expected_revision", &expected_revision.to_string());
+                }
+            }
+            query.append_pair("modified_at", &local_time(modified));
+        }
+        let mime = mime_guess::from_path(filename).first_or_octet_stream();
+        let mut request = self
+            .http
+            .post(url)
+            .header(CSRF_HEADER.0, CSRF_HEADER.1)
+            .header(reqwest::header::CONTENT_TYPE, mime.essence_str())
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .timeout(UPLOAD_TIMEOUT)
+            .body(reqwest::Body::wrap_stream(stream));
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+        let status: UploadStatus = self.send(request).await?;
+        let sha256 = crate::hex(&hash.lock().expect("not poisoned").clone().finalize());
+        Ok((status, sha256))
+    }
+
+    pub async fn upload_status(&self, upload_id: &str) -> Result<UploadStatus> {
+        let path = format!("api/uploads/{}", checked_id(upload_id)?);
+        self.send(self.request(Method::GET, &path)).await
+    }
+
+    /// Hides a failed upload from the web interface's list of unfinished ones.
+    pub async fn dismiss_upload(&self, upload_id: &str) -> Result<()> {
+        let path = format!("api/uploads/{}/dismiss", checked_id(upload_id)?);
+        self.response(self.request(Method::POST, &path)).await?;
+        Ok(())
+    }
+}
+
+/// A time in nanoseconds since 1970 as the local date and time, as the server takes it.
+fn local_time(nanos: i64) -> String {
+    let time = std::time::UNIX_EPOCH + Duration::from_nanos(nanos.max(0) as u64);
+    chrono::DateTime::<chrono::Local>::from(time)
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string()
+}
+
+/// A change of a document's place and name, sent as one `PATCH /api/documents/{id}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocumentChange {
+    pub filename: Option<String>,
+    /// Some(None): into the root.
+    pub folder: Option<Option<String>>,
+    /// Into the other library; with `folder` there, else its root.
+    pub library: Option<String>,
+    /// True: through the inbox again.
+    pub inbox: Option<bool>,
+}
+
+impl Client {
+    /// Moves and renames a document in one call; a name taken in its new place gets " (2)".
+    pub async fn update_document(&self, document: &str, change: &DocumentChange) -> Result<()> {
+        let path = format!("api/documents/{}", checked_id(document)?);
+        let mut body = serde_json::Map::new();
+        if let Some(filename) = &change.filename {
+            body.insert("filename".into(), json!(filename));
+        }
+        if let Some(folder) = &change.folder {
+            if let Some(folder) = folder {
+                checked_id(folder)?;
+            }
+            body.insert("folder_id".into(), json!(folder));
+        }
+        if let Some(library) = &change.library {
+            body.insert("library".into(), json!(library));
+            // Without a folder, the root, not the date folder the web interface would choose.
+            body.entry("folder_id").or_insert(Value::Null);
+        }
+        if let Some(inbox) = change.inbox {
+            body.insert("inbox".into(), json!(inbox));
+        }
+        self.response(
+            self.request(Method::PATCH, &path)
+                .json(&Value::Object(body)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Moves a document to the trash.
+    pub async fn delete_document(&self, document: &str) -> Result<()> {
+        let path = format!("api/documents/{}", checked_id(document)?);
+        self.response(self.request(Method::DELETE, &path)).await?;
+        Ok(())
+    }
+
+    /// Deletes a folder with its subfolders and the documents in them, which go to the trash.
+    pub async fn delete_folder(&self, folder: &str) -> Result<()> {
+        let path = format!("api/folders/{}?confirm=true", checked_id(folder)?);
+        self.response(self.request(Method::DELETE, &path)).await?;
+        Ok(())
+    }
+
+    /// Renames a folder and puts it into `parent`, none for the top level of its library.
+    pub async fn move_folder(
+        &self,
+        folder: &str,
+        name: &str,
+        parent: Option<&str>,
+    ) -> Result<SnapshotFolder> {
+        let path = format!("api/folders/{}", checked_id(folder)?);
+        self.send(
+            self.request(Method::PATCH, &path)
+                .json(&json!({ "name": name, "parent_id": parent })),
+        )
+        .await
     }
 }

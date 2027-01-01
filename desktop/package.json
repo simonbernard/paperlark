@@ -15,6 +15,7 @@
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-notification": "^2.8.1",
     "bits-ui": "^2.24.4",
     "svelte": "^5.33.0"
   },

@@ -94,7 +94,7 @@ class PipelineUploadTests(ApiTestCase):
                 elif item["step"] == "register_document":
                     self.assertEqual(rerun.json()["location"], "root")
                 elif item["step"] == "match_folders":
-                    self.assertEqual(rerun.json()["folders"], [])
+                    self.assertIsNone(rerun.json().get("folder"))
                 elif item["step"] == "create_embeddings":
                     # The page, and the facts.
                     self.assertEqual(rerun.json()["chunk_count"], 2)

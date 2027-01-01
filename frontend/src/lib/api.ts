@@ -45,19 +45,14 @@ export type DocumentItem = {
   size_bytes: number;
   mime_type: string;
   preview_path: string | null;
-  membership?: "manual" | "automatic";
+  /** In a folder's listing: who put it there, and why Paperlark did. */
+  placed_by?: PlacedBy;
   reason?: string | null;
   suggestions?: Suggestion[];
 };
 
-export type Membership = {
-  folder_id: string;
-  path: string | null;
-  kind: "manual" | "automatic" | "rejected";
-  filename: string;
-  reason: string | null;
-  trashed: boolean;
-};
+/** Who put a document into its place: the user, or Paperlark sorting it from the inbox. */
+export type PlacedBy = "user" | "paperlark";
 
 export type DocumentDetail = {
   id: string;
@@ -77,7 +72,10 @@ export type DocumentDetail = {
     preview_path: string | null;
     partner_name: string | null;
   };
-  memberships: Membership[];
+  /** Its one place: a folder, or none for the root or the inbox. */
+  folder: { id: string; path: string } | null;
+  placed_by: PlacedBy;
+  reason: string | null;
   /** What Paperlark read from the document, the most telling first. */
   facts: Fact[];
   tags: string[];

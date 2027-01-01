@@ -1,4 +1,4 @@
-"""Change feed: every change of documents, memberships, and folders, in order."""
+"""Change feed: every change of documents and folders, in order."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ Row = dict[str, Any]
 def lock(connection: Connection[Row]) -> None:
     """Serialize writers of the tenant's library for the rest of the transaction.
 
-    Every transaction that changes documents, memberships, or folders takes this
+    Every transaction that changes documents or folders takes this
     lock first, before any other lock, so a tenant's changes commit in ID order
     and feed readers never skip an ID that becomes visible later.
     """

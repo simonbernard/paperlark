@@ -137,6 +137,11 @@ class Uploads {
     });
   }
 
+  /** A new version of the document being processed, e.g. one saved on a synced computer. */
+  versionOf(documentId: string): Upload | undefined {
+    return this.unfinished.find((item) => item.target_document_id === documentId);
+  }
+
   /** Photos still processed for all photos (null) or for a photo folder and its subfolders. */
   photos(folderPath: string | null): Upload[] {
     const wanted = folderPath?.toLowerCase();

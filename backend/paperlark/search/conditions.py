@@ -18,7 +18,6 @@ from paperlark.search.plan import (
 )
 
 Row = dict[str, Any]
-ACTIVE = "m.kind <> 'rejected' AND NOT m.trashed"
 # The document's date: the date it states, else the day a photo was taken, else the day it arrived.
 DOCUMENT_DATE = """coalesce(
     (SELECT a.value_date FROM analysis_attributes AS a
@@ -113,11 +112,7 @@ def add_filter(connection: Connection[Row], conditions: Conditions, item: Filter
 
 
 def add_folder(connection: Connection[Row], conditions: Conditions, folder_id: UUID) -> None:
-    conditions.add(
-        f"EXISTS (SELECT 1 FROM memberships AS m WHERE m.document_id = d.id AND {ACTIVE} "
-        "AND m.folder_id = ANY({folders}))",
-        folders=folders.subtree(connection, folder_id),
-    )
+    conditions.add("d.folder_id = ANY({folders})", folders=folders.subtree(connection, folder_id))
 
 
 def conditions_for(connection: Connection[Row], plan: SearchPlan, scope: Scope) -> Conditions:

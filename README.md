@@ -1,7 +1,7 @@
 # Paperlark
 
 > Working title. Status: local development stack with uploads, separate
-> pipelines for documents and photos, self-filling folders, and separate
+> pipelines for documents and photos, a self-sorting inbox, and separate
 > tenants and authentication, and search; the sync app is scaffolded
 > (`desktop/`) but does not sync or search yet.
 
@@ -11,7 +11,7 @@ The following target picture includes features that are not implemented yet:
 - Add files by web upload or, later, through a cross-platform app that syncs a local folder and offers quick search via a keyboard shortcut
 - Text and OCR, descriptions, and tagging with a **model of your choice** (local or cloud, OpenAI-compatible endpoint)
 - **Every photo** is described by the vision model and can then be found by text
-- **Self-filling folders:** users create folders and name them in their own language; Paperlark files matching documents automatically, also into several folders, and learns from corrections. Photos live in a media library with a gallery view. Physically, all files are stored together by content hash
+- **Self-sorting inbox:** users create folders and name them in their own language; Paperlark sorts what arrives through the inbox into the folder that fits, suggests folders for the rest, and learns from where documents are filed and moved. Every document has one place. Photos live in a media library with a gallery view. Physically, all files are stored together by content hash
 - **Separate tenants:** one installation can host several independent libraries, e.g. one per family
 - Hybrid search (full text and meaning) in a web interface
 - Calendar and contacts later
@@ -132,6 +132,32 @@ the script refuses. It starts the database container itself if it isn't
 running and stops it again afterwards; the app recreates the schema when it
 next starts.
 
+### Backups
+
+The `db-backup` service dumps the database when it starts and then daily into
+`data/backups/` (`BACKUP_INTERVAL` in seconds, the newest `BACKUP_KEEP` dumps
+are kept; see `.env.example`). The database is the only record of folders,
+names, and metadata, and the files under `data/tenants/` are useless without
+it, so back up the whole `data` directory off the machine, e.g. with restic or
+borg. Copy `data/backups` before `data/tenants`: a dump older than the files
+only leaves a few unreferenced files, the reverse loses files the database
+refers to. Do not copy the database volume while PostgreSQL is running.
+
+To restore a dump, stop the API and worker, restore, and start them again:
+
+```bash
+docker compose stop app worker
+docker compose exec db-backup sh -c 'psql -v ON_ERROR_STOP=1 -c "
+  DO \$\$ BEGIN CREATE ROLE paperlark_app NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END \$\$;
+  GRANT paperlark_app TO CURRENT_USER;"'
+docker compose exec db-backup sh -c 'pg_restore --clean --if-exists --single-transaction \
+  --exit-on-error -d "$PGDATABASE" /backups/paperlark-YYYYMMDD-HHMMSS.dump'
+docker compose start app worker
+```
+
+Roles are not part of a dump, so the first command creates the app's role in
+a new installation. Restore `data/tenants` from the same backup as the dump.
+
 ## Interface and API
 
 The interface has four areas: **Documents** (folder tree, inbox, unfiled
@@ -226,8 +252,10 @@ start when you sign in to the computer. Quick search opens with Alt+Space
 documents and photos, Enter opens the result in the web interface until
 folders sync. Under Folders you choose a local folder each for documents and
 photos; the app then brings the library into them right away (one file per
-document, hard links for further folders, progress under Status), and from
-then on applies the server's changes every 10 seconds. Uploading local changes comes next. Plain `http://` is accepted only for this computer, e.g.
+document in its folder, progress under Status), and from then on applies the
+server's changes every 10 seconds and sends yours: new files, edits, renames,
+moves, and deletions. Files the sync can't handle on its own are listed under
+Needs you (with a notification), what it did under Activity. Plain `http://` is accepted only for this computer, e.g.
 `http://localhost:8080` for the development stack. On macOS, every rebuild
 during development is a new program to the Keychain, which may ask once to
 allow access to the saved sign-in. It needs Node 22+ and Rust

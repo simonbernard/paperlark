@@ -23,13 +23,15 @@ from paperlark.pipeline.types import Library
 def move(
     connection: Connection[Row], document_id: UUID, library: Library,
     folder_id: UUID | None = None, max_attempts: int = queue.DEFAULT_MAX_ATTEMPTS,
+    into_date_folder: bool = True,
 ) -> UUID:
-    """Move the document into `folder_id` of `library`, or its root or date folder; returns the run."""
+    """Move the document into `folder_id` of `library`, or its root; a photo, with
+    `into_date_folder`, into its date folder. Returns the run."""
     document = documents.get(connection, document_id)
     content = content_by_id(connection, document.content_id)
     if library == "photos" and not formats.is_image(content.format):
         raise InvalidInput("The media library takes images only", "not_an_image")
-    documents.change_library(connection, document_id, library, folder_id)
+    documents.change_library(connection, document_id, library, folder_id, into_date_folder)
     run_id = uuid4()
     connection.execute(
         """

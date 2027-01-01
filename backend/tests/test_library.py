@@ -54,10 +54,9 @@ class LibraryTests(ApiTestCase):
         return upload_id, self.document_of(upload_id)
 
     def places(self, document):
-        return sorted(
-            (item["path"], item["kind"]) for item in document["memberships"]
-            if not item["trashed"]
-        )
+        """Where the document is and who put it there; empty in the root or the inbox."""
+        folder = document["folder"]
+        return [(folder["path"], document["placed_by"])] if folder else []
 
     def rematch(self, upload_id, *folders):
         self.script(folders=folders)
@@ -85,7 +84,7 @@ class LibraryTests(ApiTestCase):
         self.folder("Versicherung", self.folder("Auto"))
         _, placed = self.filed(b"Rechnung", folder="auto/versicherung", filename="Police.txt")
         self.assertEqual(placed["filename"], "Police.txt")
-        self.assertEqual(self.places(placed), [("Auto/Versicherung", "manual")])
+        self.assertEqual(self.places(placed), [("Auto/Versicherung", "user")])
         _, loose = self.filed(b"Notiz", filename="Notiz.txt")
         self.assertEqual((self.places(loose), self.root()), ([], ["Notiz.txt"]))
         _, twin = self.filed(b"Notiz 2", filename="notiz.txt")
@@ -155,7 +154,7 @@ class LibraryTests(ApiTestCase):
         restored = self.client.get(url).json()
         self.assertEqual(
             (restored["deleted_at"], restored["revision"], self.places(restored)),
-            (None, 2, [("Alt", "manual")]),
+            (None, 2, [("Alt", "user")]),
         )
         # Deleted before the upload: accepted, and restored the same way.
         self.client.delete(url, headers=TESTER)
@@ -186,17 +185,15 @@ class LibraryTests(ApiTestCase):
             self.assertTrue(matching.apply(connection, stale, matching.Choice())["outdated"])
         result, calls = self.run_library_job(["Versicherungen"])
         self.assertEqual((result["matched"], calls), (1, 1))
-        moved = self.client.get(f"/api/documents/{document['id']}").json()
-        self.assertEqual(self.places(moved), [("Versicherungen", "automatic")])
+        self.assertEqual(self.suggested(document["id"]), [("Versicherungen", False)])
         # Neither the answer for the old folders nor one for another analysis undoes it.
         with self.pool.connection() as connection, connection.transaction():
             current = matching.load_input(connection, UUID(document["id"]))
             for outdated in (stale, dataclasses.replace(current, analysis_id=uuid4())):
                 self.assertTrue(matching.apply(connection, outdated, matching.Choice())["outdated"])
-        moved = self.client.get(f"/api/documents/{document['id']}").json()
-        self.assertEqual(self.places(moved), [("Versicherungen", "automatic")])
+        self.assertEqual(self.suggested(document["id"]), [("Versicherungen", False)])
 
-    def test_root_documents_move_into_a_new_matching_folder(self):
+    def test_root_documents_get_a_new_matching_folder_as_suggestion(self):
         _, document = self.filed(b"Rechnung", filename="Police.txt")
         self.assertEqual(self.root(), ["Police.txt"])
         self.folder("Versicherungen")
@@ -207,10 +204,9 @@ class LibraryTests(ApiTestCase):
         self.assertEqual(dict(job or {}), {"kind": MATCH_LIBRARY, "status": "queued"})
         result, _calls = self.run_library_job(["Versicherungen"])
         self.assertEqual((result["stale"], result["matched"]), (1, 1))
-        self.assertEqual(self.root(), [])
-        moved = self.client.get(f"/api/documents/{document['id']}").json()
-        self.assertEqual(self.places(moved), [("Versicherungen", "automatic")])
-        self.assertEqual(moved["memberships"][0]["reason"], "Fits Versicherungen")
+        # Paperlark sorts only the inbox: the document stays where it is.
+        self.assertEqual(self.root(), ["Police.txt"])
+        self.assertEqual(self.suggested(document["id"]), [("Versicherungen", False)])
         # Nothing changed since: the next run asks no model.
         self.assertEqual(self.run_library_job()[1], 0)
 
@@ -250,10 +246,11 @@ class LibraryTests(ApiTestCase):
             ("Auto/Versicherung", False), ("Haus", False),
         ])
         self.assertEqual(self.suggested(document["id"]), [])
-        # A clear match files the document; a possible one in its branch is no suggestion.
-        filed = self.upload_to(b"Police 2", filename="Police 2.txt")
+        # From the inbox a clear match files the document; a possible one in its branch is no
+        # suggestion.
+        filed = self.upload_to(b"Police 2", filename="Police 2.txt", inbox=True)
         self.process(filed, folders=["Steuer"], possible=["Steuer", "Haus"])
-        self.assertEqual(self.places(self.document_of(filed)), [("Steuer", "automatic")])
+        self.assertEqual(self.places(self.document_of(filed)), [("Steuer", "paperlark")])
         rejected = self.client.delete(
             f"/api/documents/{police['id']}/folders/{home}", headers=TESTER,
         ).json()
@@ -277,7 +274,7 @@ class LibraryTests(ApiTestCase):
             other = matching.load_input(connection, UUID(self.document_of(first)["id"])).proposed
         self.assertEqual(other, ("Haus/Stadtwerke",))
         # A clear match wins over a new folder.
-        third = self.upload_to(b"Wasser", filename="Wasser.txt")
+        third = self.upload_to(b"Wasser", filename="Wasser.txt", inbox=True)
         self.process(third, folders=["Haus"], new_folder=new)
         groups = self.client.get("/api/suggestions/new-folders").json()
         self.assertEqual(
@@ -288,7 +285,7 @@ class LibraryTests(ApiTestCase):
             "/api/suggestions/new-folders/accept", json={"path": "haus/stadtwerke"}, headers=TESTER,
         )
         self.assertEqual(accepted.json()["path"], "Haus/Stadtwerke")
-        self.assertEqual(self.places(self.document_of(first)), [("Haus/Stadtwerke", "manual")])
+        self.assertEqual(self.places(self.document_of(first)), [("Haus/Stadtwerke", "user")])
         self.assertEqual((self.root(), self.client.get("/api/suggestions/new-folders").json()), ([], []))
         cinema = self.upload_to(b"Kino", filename="Kino.txt")
         self.process(cinema, new_folder={"name": "Kino", "parent_path": None, "reason": "Tickets"})
@@ -316,10 +313,31 @@ class LibraryTests(ApiTestCase):
         self.assertEqual(self.root(), [])
         self.rematch(upload_id, "Telekom")
         document = self.document_of(upload_id)
-        self.assertEqual((document["inbox"], self.places(document)), (False, [("Telekom", "automatic")]))
+        self.assertEqual((document["inbox"], self.places(document)), (False, [("Telekom", "paperlark")]))
         _, unfiled = self.filed(b"Brief", inbox=True)
         self.assertEqual((unfiled["inbox"], self.places(unfiled)), (False, []))
         self.assertEqual(self.root(), ["2024-12-03 Telekom Rechnung 4711.txt"])
+
+    def test_a_document_taken_out_of_the_inbox_goes_to_the_root(self):
+        upload_id = self.upload_to(b"Rechnung", inbox=True, filename="scan.txt")
+        for step in (
+            "identify_and_validate", "hash_and_store_original", "extract_technical_data",
+            "extract_content", "extract_facts", "register_document",
+        ):
+            self.runner.run(UUID(upload_id), step)
+        document = self.document_of(upload_id)
+        self.assertTrue(document["inbox"])
+        response = self.client.patch(
+            f"/api/documents/{document['id']}", json={"inbox": False}, headers=TESTER,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((response.json()["inbox"], self.places(response.json())), (False, []))
+        self.assertEqual(self.root(), [document["filename"]])
+        self.assertEqual(self.client.get("/api/documents?inbox=true").json()["items"], [])
+        # Back into the inbox: named anew, sorted anew.
+        again = self.client.patch(f"/api/documents/{document['id']}", json={"inbox": True}, headers=TESTER)
+        self.assertEqual((again.status_code, again.json()["inbox"]), (200, True))
+        self.assertEqual(again.json()["filename"], "2024-12-03 Telekom Rechnung 4711.txt")
 
     def test_only_tags_of_several_documents_are_offered_for_reuse(self):
         for content, tags in [(b"eins", ["Telefon"]), (b"zwei", ["Telefon", "Einmalig"])]:
@@ -378,7 +396,7 @@ class LibraryTests(ApiTestCase):
         photo, other = map(self.document_of, (placed, dated))
         self.assertEqual(
             [(item["filename"], self.places(item)) for item in (photo, other)],
-            [("IMG_1.jpg", [("Urlaub", "manual")]), ("IMG_2.jpg", [("2024/2024-08", "manual")])],
+            [("IMG_1.jpg", [("Urlaub", "user")]), ("IMG_2.jpg", [("2024/2024-08", "paperlark")])],
         )
         listed = self.client.get("/api/folders?library=photos").json()
         self.assertEqual(
@@ -386,7 +404,7 @@ class LibraryTests(ApiTestCase):
         )
         url = f"/api/documents/{photo['id']}"
         moved = self.client.put(f"{url}/folders/{alps}", headers=TESTER).json()
-        self.assertEqual((moved["taken_on"], self.places(moved)), ("2024-08-14", [("Urlaub/Alpen", "manual")]))
+        self.assertEqual((moved["taken_on"], self.places(moved)), ("2024-08-14", [("Urlaub/Alpen", "user")]))
         # Taken out of its folder and kept, it lies in the root, like a document.
         taken_out = self.client.delete(f"{url}/folders/{alps}?keep=true", headers=TESTER)
         self.assertEqual(taken_out.status_code, 200, taken_out.text)
@@ -394,15 +412,16 @@ class LibraryTests(ApiTestCase):
         # An empty date folder is a folder like any other.
         july = self.folder("2024-07", next(item["id"] for item in listed if item["path"] == "2024"))
         redated = self.client.put(f"{url}/folders/{july}", headers=TESTER).json()
-        self.assertEqual((redated["taken_on"], self.places(redated)), ("2024-07-14", [("2024/2024-07", "manual")]))
+        self.assertEqual((redated["taken_on"], self.places(redated)), ("2024-07-14", [("2024/2024-07", "user")]))
         self.client.put(f"{url}/folders/{alps}", headers=TESTER)
         deleted = self.client.delete(f"/api/folders/{holiday}", headers=TESTER).json()
         self.assertEqual(deleted["trashed_documents"], 1)
+        # Restored after its folder was deleted, it lies in the root.
         restored = self.client.post(f"{url}/restore", headers=TESTER).json()
-        self.assertEqual(self.places(restored), [("2024/2024-07", "manual")])
+        self.assertEqual(self.places(restored), [])
         # A document folder moves the photo to the documents.
         filed = self.client.put(f"{url}/folders/{telekom}", headers=TESTER).json()
-        self.assertEqual((filed["library"], self.places(filed)), ("documents", [("Telekom", "manual")]))
+        self.assertEqual((filed["library"], self.places(filed)), ("documents", [("Telekom", "user")]))
 
     def moves(self):
         with self.pool.connection() as connection:
@@ -423,7 +442,7 @@ class LibraryTests(ApiTestCase):
         self.assertEqual(self.models.calls_for(MatchAnswer), [])
         self.assertEqual(
             [self.places(item) for item in receipts],
-            [[(f"{item['taken_on'][:4]}/{item['taken_on'][:7]}", "manual")] for item in receipts],
+            [[(f"{item['taken_on'][:4]}/{item['taken_on'][:7]}", "paperlark")] for item in receipts],
         )
         # Moved at once, keeping the name; the analysis follows.
         moved = self.client.put(
@@ -431,7 +450,7 @@ class LibraryTests(ApiTestCase):
         ).json()
         self.assertEqual(
             (moved["library"], moved["taken_on"], moved["filename"], self.places(moved), moved["analyzed"]),
-            ("documents", None, "IMG_red.png", [("Telekom", "manual")], False),
+            ("documents", None, "IMG_red.png", [("Telekom", "user")], False),
         )
         loose = self.client.patch(
             f"/api/documents/{receipts[1]['id']}", json={"library": "documents"}, headers=TESTER,
@@ -460,8 +479,10 @@ class LibraryTests(ApiTestCase):
         moved, loose = (self.client.get(f"/api/documents/{item['id']}").json() for item in receipts)
         self.assertEqual(
             [(item["analyzed"], item["filename"], self.places(item)) for item in (moved, loose)],
-            [(True, "IMG_red.png", [("Telekom", "manual")]), (True, "IMG_green.png", [("Telekom", "automatic")])],
+            [(True, "IMG_red.png", [("Telekom", "user")]), (True, "IMG_green.png", [])],
         )
+        # Only the inbox is sorted: the one in the root gets the folder as a suggestion.
+        self.assertEqual(self.suggested(loose["id"]), [("Telekom", False)])
         self.assertEqual(moved["content"]["partner_name"], "Telekom")
         # Back to the photos: only images, into their date folder, analyzed as photos.
         _, letter = self.filed(b"Brief", filename="Brief.txt")
@@ -474,7 +495,7 @@ class LibraryTests(ApiTestCase):
         ).json()
         self.assertEqual(
             (back["library"], back["analyzed"], self.places(back)),
-            ("photos", False, [(f"{back['taken_on'][:4]}/{back['taken_on'][:7]}", "manual")]),
+            ("photos", False, [(f"{back['taken_on'][:4]}/{back['taken_on'][:7]}", "user")]),
         )
         run_id, _, library = self.moves()[-1]
         self.assertEqual(library, "photos")
@@ -499,84 +520,85 @@ class LibraryTests(ApiTestCase):
             ("2020-01-01", "2021-06-01"),
         )
 
-    def test_matching_keeps_the_deepest_choice_and_respects_the_user(self):
+    def test_the_inbox_goes_into_one_folder_the_deepest_of_the_best_branch(self):
         auto = self.folder("Auto")
         self.folder("Versicherung", auto)
         tax = self.folder("Steuer 2024")
         upload_id, document = self.filed(
-            b"Rechnung", folders=["Auto", "Auto/Versicherung", "Steuer 2024", "Unbekannt"],
+            b"Rechnung", folders=["Auto", "Auto/Versicherung", "Steuer 2024", "Unbekannt"], inbox=True,
         )
-        self.assertEqual(self.places(document), [
-            ("Auto/Versicherung", "automatic"), ("Steuer 2024", "automatic"),
-        ])
-        removed = self.client.delete(
-            f"/api/documents/{document['id']}/folders/{tax}", headers=TESTER,
-        ).json()
-        self.assertEqual(self.places(removed), [
-            ("Auto/Versicherung", "automatic"), ("Steuer 2024", "rejected"),
-        ])
-        # A rejected folder is never chosen again; folders no longer chosen are left.
-        self.rematch(upload_id, "Steuer 2024")
-        self.assertEqual(self.places(self.document_of(upload_id)), [("Steuer 2024", "rejected")])
-        self.assertEqual(self.root(), ["t.txt"])
-        self.client.put(f"/api/documents/{document['id']}/folders/{auto}", headers=TESTER)
+        self.assertEqual(self.places(document), [("Auto/Versicherung", "paperlark")])
+        self.assertIsNotNone(document["reason"])
+        # Moved by the user, it stays; Paperlark never moves what is not in the inbox.
+        moved = self.client.put(f"/api/documents/{document['id']}/folders/{tax}", headers=TESTER).json()
         self.rematch(upload_id, "Auto")
-        self.assertEqual(self.places(self.document_of(upload_id)), [
-            ("Auto", "manual"), ("Steuer 2024", "rejected"),
-        ])
-        self.rematch(upload_id, "Auto/Versicherung")
-        self.assertEqual(self.places(self.document_of(upload_id)), [
-            ("Auto", "manual"), ("Auto/Versicherung", "automatic"), ("Steuer 2024", "rejected"),
-        ])
+        self.assertEqual(self.places(self.document_of(upload_id)), [("Steuer 2024", "user")])
+        self.assertEqual(self.places(moved), [("Steuer 2024", "user")])
+        # Outside the inbox a fitting folder is only suggested.
+        _, loose = self.filed(b"Notiz", folders=["Auto"], filename="Notiz.txt")
+        self.assertEqual((self.places(loose), self.suggested(loose["id"])), ([], [("Auto", False)]))
 
-    def test_a_rejected_subfolder_does_not_hide_its_parent(self):
+    def test_a_folder_the_user_moved_it_out_of_is_never_chosen_again(self):
         auto = self.folder("Auto")
         insurance = self.folder("Versicherung", auto)
-        upload_id, document = self.filed(b"Police", folders=["Auto", "Auto/Versicherung"])
-        self.client.delete(
-            f"/api/documents/{document['id']}/folders/{insurance}?keep=true", headers=TESTER,
-        )
+        upload_id, document = self.filed(b"Police", folders=["Auto/Versicherung"], inbox=True)
+        self.assertEqual(self.places(document), [("Auto/Versicherung", "paperlark")])
+        taken_out = self.client.delete(
+            f"/api/documents/{document['id']}/folders/{insurance}", headers=TESTER,
+        ).json()
+        self.assertEqual((taken_out["deleted_at"], self.places(taken_out)), (None, []))
+        # Through the inbox again: the rejected subfolder does not hide its parent.
+        self.client.patch(f"/api/documents/{document['id']}", json={"inbox": True}, headers=TESTER)
         self.rematch(upload_id, "Auto", "Auto/Versicherung")
-        self.assertEqual(self.places(self.document_of(upload_id)), [
-            ("Auto", "automatic"), ("Auto/Versicherung", "rejected"),
-        ])
+        self.assertEqual(self.places(self.document_of(upload_id)), [("Auto", "paperlark")])
+        # Put back by the user, it is forgotten; moved out of Auto meanwhile, that is remembered.
+        self.client.put(f"/api/documents/{document['id']}/folders/{insurance}", headers=TESTER)
+        with self.pool.connection() as connection:
+            rejected = connection.execute(
+                "SELECT folder_id FROM rejections WHERE document_id = %s", (document["id"],),
+            ).fetchall()
+        self.assertEqual([str(row["folder_id"]) for row in rejected], [auto])
 
-    def test_rename_trash_restore_and_folder_deletion(self):
+    def test_move_rename_trash_restore_and_folder_deletion(self):
         auto = self.folder("Auto")
         home = self.folder("Haus")
         _, taken = self.filed(b"Alt", folder="Haus", filename="Neu.txt")
         upload_id, document = self.filed(b"Rechnung", folder="Auto", filename="Alt.txt")
-        self.client.put(f"/api/documents/{document['id']}/folders/{home}", headers=TESTER)
-        renamed = self.client.patch(
-            f"/api/documents/{document['id']}", json={"filename": "Neu.txt"}, headers=TESTER,
-        ).json()
-        names = {item["path"]: item["filename"] for item in renamed["memberships"]}
-        self.assertEqual((renamed["filename"], names), ("Neu.txt", {"Auto": "Neu.txt", "Haus": "Neu (2).txt"}))
-        self.client.delete(f"/api/documents/{document['id']}/folders/{home}", headers=TESTER)
-        last = self.client.delete(f"/api/documents/{document['id']}/folders/{auto}", headers=TESTER).json()
-        self.assertIsNotNone(last["deleted_at"])
+        url = f"/api/documents/{document['id']}"
+        moved = self.client.put(f"{url}/folders/{home}", headers=TESTER).json()
+        self.assertEqual((moved["filename"], self.places(moved)), ("Alt.txt", [("Haus", "user")]))
+        # A name taken in its place gets " (2)".
+        renamed = self.client.patch(url, json={"filename": "Neu.txt"}, headers=TESTER).json()
+        self.assertEqual(renamed["filename"], "Neu (2).txt")
+        # Moved and renamed in one call, where the name is free.
+        both = self.client.patch(url, json={"folder_id": auto, "filename": "Neu.txt"}, headers=TESTER).json()
+        self.assertEqual((both["filename"], self.places(both)), ("Neu.txt", [("Auto", "user")]))
+        deleted = self.client.delete(url, headers=TESTER).json()
+        self.assertIsNotNone(deleted["deleted_at"])
         trash = self.client.get("/api/documents?trash=true").json()["items"]
         self.assertEqual([item["id"] for item in trash], [document["id"]])
         # A new file may take the name while the old one is in the trash.
         self.filed(b"Neu", folder="Auto", filename="Neu.txt")
-        restored = self.client.post(f"/api/documents/{document['id']}/restore", headers=TESTER).json()
-        self.assertIsNone(restored["deleted_at"])
+        restored = self.client.post(f"{url}/restore", headers=TESTER).json()
         self.assertEqual(
-            {item["path"]: item["filename"] for item in restored["memberships"] if item["kind"] == "manual"},
-            {"Auto": "Neu (2).txt"},
+            (restored["deleted_at"], restored["filename"], self.places(restored)),
+            (None, "Neu (2).txt", [("Auto", "user")]),
         )
-        kept = self.client.delete(
-            f"/api/documents/{taken['id']}/folders/{home}?keep=true", headers=TESTER,
-        ).json()
+        # Taken out of its folder, a document lies in the root, never in the trash.
+        kept = self.client.delete(f"/api/documents/{taken['id']}/folders/{home}", headers=TESTER).json()
         self.assertEqual((kept["deleted_at"], self.root()), (None, ["Neu.txt"]))
+        rooted = self.client.patch(url, json={"folder_id": None}, headers=TESTER).json()
+        self.assertEqual((rooted["filename"], self.places(rooted)), ("Neu (2).txt", []))
+        self.client.put(f"{url}/folders/{auto}", headers=TESTER)
+        # Deleting a folder trashes the documents in it: they were only there.
         with patch("paperlark.api.folders.CONFIRM_ABOVE", 0):
             refused = self.client.delete(f"/api/folders/{auto}", headers=TESTER)
             self.assertEqual(refused.status_code, 409)
             self.assertEqual(
                 (refused.json()["code"], refused.json()["params"]), ("confirm_trash", {"documents": 2}),
             )
-            deleted = self.client.delete(f"/api/folders/{auto}?confirm=true", headers=TESTER).json()
-        self.assertEqual(deleted["trashed_documents"], 2)
+            gone = self.client.delete(f"/api/folders/{auto}?confirm=true", headers=TESTER).json()
+        self.assertEqual(gone["trashed_documents"], 2)
         self.assertEqual(len(self.client.get("/api/documents?trash=true").json()["items"]), 2)
         self.assertIsNotNone(self.document_of(upload_id)["deleted_at"])
 
@@ -697,14 +719,14 @@ class LibraryTests(ApiTestCase):
             photos.append(self.document_of(upload_id))
         self.assertEqual(
             [self.places(photo) for photo in photos],
-            [[("2024/2024-03", "manual")], [("2024/2024-02", "manual")]],
+            [[("2024/2024-03", "paperlark")], [("2024/2024-02", "paperlark")]],
         )
-        february = photos[1]["memberships"][0]["folder_id"]
+        february = photos[1]["folder"]["id"]
         moved = self.client.put(
             f"/api/documents/{photos[0]['id']}/folders/{february}", headers=TESTER,
         ).json()
         self.assertEqual(
-            (moved["taken_on"], moved["memberships"][0]["path"], moved["memberships"][0]["filename"]),
+            (moved["taken_on"], moved["folder"]["path"], moved["filename"]),
             ("2024-02-29", "2024/2024-02", "a (2).jpg"),
         )
         # A date folder named at upload sets the month as well.
@@ -746,8 +768,7 @@ class LibraryTests(ApiTestCase):
             )
         result, calls = self.run_library_job(["Versicherungen"])
         self.assertEqual((result["matched"], calls), (1, 1))
-        self.assertEqual(self.places(self.client.get(f"/api/documents/{document['id']}").json()),
-                         [("Versicherungen", "automatic")])
+        self.assertEqual(self.suggested(document["id"]), [("Versicherungen", False)])
         with self.pool.connection() as connection:
             self.assertEqual(connection.execute("SELECT count(*) AS n FROM jobs").fetchone(), {"n": 0})
 
@@ -787,8 +808,8 @@ class LibraryTests(ApiTestCase):
         snapshot = self.client.get("/api/snapshot").json()
         self.assertEqual([item["path"] for item in snapshot["folders"]], ["Auto"])
         self.assertEqual(
-            [(item["filename"], item["memberships"][0]["filename"]) for item in snapshot["documents"]],
-            [("a.txt", "a.txt")],
+            [(item["filename"], item["folder_id"]) for item in snapshot["documents"]],
+            [("a.txt", snapshot["folders"][0]["id"])],
         )
         self.client.patch(f"/api/documents/{document['id']}", json={"filename": "b.txt"}, headers=TESTER)
         changes = self.client.get(f"/api/changes?since={snapshot['change']}").json()
@@ -816,8 +837,7 @@ class LibraryTests(ApiTestCase):
         details = self.client.post("/api/sync/details", json=body, headers=TESTER).json()
         documents = {item["id"]: item for item in details["documents"]}
         self.assertEqual(
-            sorted((item["folder_id"], item["filename"]) for item in documents[kept["id"]]["memberships"]),
-            [(steuer, "a.txt")],
+            (documents[kept["id"]]["folder_id"], documents[kept["id"]]["filename"]), (steuer, "a.txt"),
         )
         self.assertEqual((documents[kept["id"]]["deleted"], documents[gone["id"]]["deleted"]), (False, True))
         # The deleted folder is not among them; the one still there is.

@@ -31,6 +31,7 @@ fn main() {
             Some(vec![window::HIDDEN_ARG]),
         ))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(shortcut::plugin())
         .register_asynchronous_uri_scheme_protocol("preview", |context, request, responder| {
@@ -89,6 +90,11 @@ fn main() {
             folders::set_sync_folder,
             folders::remove_sync_folder,
             sync::sync_status,
+            sync::answer_deletion,
+            sync::activity,
+            sync::reveal,
+            sync::trash_refused,
+            sync::sync_now,
         ])
         .build(tauri::generate_context!())
         .expect("Paperlark could not start");

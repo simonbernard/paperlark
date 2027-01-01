@@ -13,8 +13,8 @@ use crate::first_sync::{
     RETRY_DOCUMENTS, RETRY_FOLDERS, SyncError, TEMPORARY, local, now, numbered, wanted_paths,
 };
 use crate::ignore::is_ignored;
-use crate::place::{DOWNLOADS, date, fetch, is_ours, link};
-use crate::state::{Name, Store};
+use crate::place::{DOWNLOADS, date, fetch, is_ours, put};
+use crate::state::{Happened, Name, Store};
 
 /// Changes per request; the details of one page fit into one request too.
 const PAGE: usize = 500;
@@ -147,6 +147,9 @@ pub async fn pull(
 pub struct Held<'a> {
     pub documents: Option<&'a HashSet<String>>,
     pub folders: Option<&'a HashSet<String>>,
+    /// Documents the base doesn't know yet: one may be a file the user uploaded whose
+    /// upload could not be asked about, which would otherwise arrive a second time.
+    pub new_documents: bool,
 }
 
 /// Applies the server's changes read by `read_remote` to `root`, except what is held.
@@ -171,9 +174,17 @@ pub async fn apply_remote(
         details: wanted_documents,
         folder_details,
     } = remote;
+    let mut unknown = HashSet::new();
+    if held.new_documents {
+        for id in &documents {
+            if store.names_of(id)?.is_empty() {
+                unknown.insert(id.clone());
+            }
+        }
+    }
     let (documents, held_documents): (Vec<String>, Vec<String>) = documents
         .into_iter()
-        .partition(|id| !is_held(held.documents, id));
+        .partition(|id| !is_held(held.documents, id) && !unknown.contains(id));
     let (folders, held_folders): (Vec<String>, Vec<String>) = folders
         .into_iter()
         .partition(|id| !is_held(held.folders, id));
@@ -332,6 +343,9 @@ fn apply(
                 remove_name(root, name, &id);
             }
             store.replace_names(&id, &[])?;
+            if let Some(name) = base.first() {
+                store.record(Happened::Removed, &name.path, Some(&id))?;
+            }
             Ok(!base.is_empty())
         }
         Plan::Place {
@@ -351,7 +365,7 @@ fn apply(
                     None => return Ok(false),
                 },
             };
-            let names = link(root, document, &targets, &source, &base, skipped);
+            let names = put(root, document, &targets, &source, &base, skipped);
             if downloaded {
                 let _ = fs::remove_file(&source);
             }
@@ -369,6 +383,15 @@ fn apply(
                     .zip(&names)
                     .any(|(old, new)| old.path != new.path);
             store.replace_names(&document.id, &names)?;
+            let happened = match (downloaded, base.is_empty()) {
+                (true, true) => Some(Happened::Downloaded),
+                (true, false) => Some(Happened::Updated),
+                (false, _) if changed => Some(Happened::Placed),
+                (false, _) => None,
+            };
+            if let (Some(happened), Some(name)) = (happened, names.first()) {
+                store.record(happened, &name.path, Some(&document.id))?;
+            }
             Ok(changed)
         }
     }

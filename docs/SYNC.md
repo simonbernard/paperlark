@@ -6,9 +6,15 @@ so far: the base of section 1 (`state.rs`), the checks and the first sync of
 section 2 (`setup.rs`, `first_sync.rs`, `crates/platform`), the rounds of
 section 3 (the app's `src/sync.rs` and `src/watch.rs`), and of section 4 the
 check, the scan, matching, settling, and the comparison of sections 5 and 6
-(`local.rs`) as well as the server's changes (`pull.rs`), which leave alone
-what the user changed. The user's changes are shown under Status, not sent to
-the server yet; the rest describes the plan, not the code. Which user action has which
+(`local.rs`), the server's changes (`pull.rs`), which leave alone what the
+user changed, new folders and files, and new content of edited documents
+(`push.rs`; not yet registering by SHA-256 without the bytes), renames,
+moves, moves between the libraries, renamed and moved folders, and the inbox
+folder created again (`names.rs`), and deletions (`deletes.rs`). Every
+document is one file in one place (ARCHITECTURE.md, section 6.2). The rest
+describes the plan, not the code.
+
+Which user action has which
 effect is decided in [ARCHITECTURE.md](ARCHITECTURE.md), section 6.4; this
 document describes how the app gets there.
 
@@ -16,8 +22,9 @@ Terms used below:
 
 - **Sync folder**: one of the two local folders the user chose, one for
   documents and one for photos. Each is synchronized on its own.
-- **Name**: one file name in the sync folder. A document has one name per
-  folder it is filed in; all its names are hard links to the same file.
+- **Place**: where a document lives: a folder (a directory of the sync
+  folder), the root, or the inbox folder. Every document is one file at its
+  place; its path says both, the directory and the file name.
 - **Base**: how a sync folder and the server looked at the end of the last
   successful sync, kept in a small database per sync folder. It is the app's
   memory, never the truth: the truth is the disk and the server.
@@ -36,22 +43,28 @@ One SQLite database per sync folder, in the app's data directory –
 never inside the sync folder, where it could be copied, backed up, or deleted
 with it.
 
-names       one row per file name, as at the end of the last sync:
-                path            relative to the sync folder
+documents   one row per document, as at the end of the last sync:
                 document        the document's ID
-                folder          the server folder it stands for
+                path            relative to the sync folder
+                folder          the server folder its directory stands for
                                 (none: the root or the inbox folder)
                 file identity   device and inode (Windows: the NTFS file index);
-                                names of one document share it (hard links),
-                                and it survives renaming and moving
+                                it survives renaming and moving
                 size, modification time, SHA-256
                 revision        the document's revision on the server
 
 folders     one row per directory, as at the end of the last sync:
                 server folder ID, path, directory identity
 
-uploads     files sent to the server that have no document yet:
-                upload ID, path, SHA-256, when it started
+uploads     files sent to the server that have no document yet, and files
+            the server refused:
+                path, upload ID, pending or refused, identity, size and
+                modification time as sent, SHA-256 of the bytes sent, when
+                it started, for a new version its document, and for a
+                refused file the server's reason
+
+activity    what the sync did, newest first, at most 200 entries:
+                when, what (section 10), path, document
 
 journal     jobs begun but not yet finished (section 7)
 
@@ -74,7 +87,6 @@ Windows), which names the document; the server supplies the rest.
 WHEN the user chooses a folder for documents or for photos:
 
     REJECT it, with the reason, if
-        - hard links do not work there
         - it is inside a cloud sync folder (Dropbox, OneDrive, iCloud Drive,
           Google Drive, …) or on a network share (events are unreliable there)
         - it holds files without a Paperlark document ID
@@ -86,11 +98,11 @@ WHEN the user chooses a folder for documents or for photos:
     in every round for a chosen folder not synchronized for this account yet
     (a failed one is simply tried again):
         files with a document ID   → taken over as that document
-                                     (no upload; checked like any name, section 6)
+                                     (no upload; checked like any file, section 6)
         GET /api/snapshot          → create every directory, then download every
-                                     document once (four at a time) and link its
-                                     other names; a photo gets the day it was
-                                     taken as its modification time
+                                     document into its place (four at a time); a
+                                     photo gets the day it was taken as its
+                                     modification time
         both folders:              → create the inbox folder, named in the
                                      library's language ("Eingang", "Inbox")
         base = what is now on disk; remember where the change feed continues
@@ -165,23 +177,20 @@ change came about.
 
 4. MATCH every file to a document, the first rule that applies:
        a. its document ID in its metadata names a document, and it is that
-          document's file (its identity is one of the document's in the base,
-          or it lies at one of the document's places)
+          document's file (the base's identity, or at the document's place)
                                                     → that document
        b. its document ID names a document, but it is another file elsewhere:
           decided last (below)
-       c. no ID, but identity, size, and modification time equal a base name's
+       c. no ID, but identity, size, and modification time equal the base's
                                                     → that document
                                                       (a program dropped the ID)
-       d. at the path of a base name                → that document, new content
+       d. at a document's place (the base's path)   → that document, new content
                                                       (a program saved by replacing the
                                                        file, with or without the ID;
                                                        as with other sync clients, the
                                                        same place is the same file)
        e. otherwise: decided last
        Last, for the files b and e left:
-          the same file (identity) as one matched to a document, i.e. another
-          name of it                                → that document
           carrying the ID of a document another file is
                                                     → a COPY: a new file
           carrying the ID of a document no file is  → that document (its file
@@ -190,7 +199,7 @@ change came about.
                                                       and back)
           otherwise                                 → a NEW FILE
    Identity alone never matches: a file system may give a deleted file's
-   identity to a new one.
+   identity to a new one. A hard link the user made is a copy.
    Both sync folders are matched together, so a document moved from the
    documents folder into the photos folder is found there, not taken for
    deleted.
@@ -205,17 +214,35 @@ change came about.
        A file that never stops changing (a growing log) simply waits.
 
 6. DECIDE per folder (section 5), then per document (section 6)
-       UNKNOWN is never absent: a document or folder that is UNKNOWN, or has
-       a name in an UNKNOWN directory, is left out of this round in BOTH
+       UNKNOWN is never absent: a document or folder that is UNKNOWN, or lies
+       in an UNKNOWN directory, is left out of this round in BOTH
        directions; nothing about it is uploaded, downloaded, or deleted.
 
 7. ORDER the jobs
-       folder jobs before document jobs
-       new folders parents first, deleted folders children first
+       new and moved folders, parents first (new ones inside a moved one
+           after it)
+       then document jobs
+       then deleted folders, children first, and each only once every
+           document of it that still exists somewhere has left it on the
+           server: deleting a folder trashes the documents in it, which must
+           be only those really gone with it (a directory moved into the other
+           library's sync folder is a deleted folder and a new one, its
+           documents moved in between)
        a job that needs a folder the server does not know yet waits for the
            job creating it, and then uses its ID
 
-8. EXECUTE them (section 7); downloads run four at a time
+8. EXECUTE them (section 7), in this order:
+       a. ask the server about the uploads still pending (section 6, "new
+          files"); one it made a document of becomes a row of the base.
+          This comes after reading the server in step 3: a document the
+          change feed named was registered before, so the base knows it now
+          and it is not downloaded as a second file. An upload that could not
+          be asked about holds back every document new to the base.
+       b. the server's changes; downloads run four at a time
+       c. the user's changes: the inbox folder if it is missing, new and
+          moved folders, moved and renamed documents, new files, new content,
+          moves between the libraries, and last deletions (step 7)
+
        the server can't be reached → stop; the next round does it all again
        another error (damaged download, full disk, a locked file) → only this
            document waits; it is tried again next round, the others go on
@@ -234,7 +261,14 @@ the folder's documents, or both are empty (identity alone never matches).
     new                   directory new         –                   POST /api/folders
                                                                     (name, parent, library)
     renamed or moved      other path            –                   PATCH /api/folders/{id}
+                                                                    {name, parent_id}; the
+                                                                    base moves it with all
+                                                                    in it
     deleted               gone                  –                   DELETE /api/folders/{id}
+                                                                    ?confirm=true, after the
+                                                                    document jobs (section 4,
+                                                                    step 7); the base forgets
+                                                                    it with all in it
     new on the server     –                     new                 create the directory
     renamed on the server –                     other path          rename the directory
     deleted on the server –                     gone                its documents arrive as
@@ -248,16 +282,17 @@ the folder's documents, or both are empty (identity alone never matches).
       renamed on server
 
 Renaming or deleting a directory is ONE folder job: the files inside keep their
-names and are not moved or deleted one by one. The server drops a deleted
-folder's memberships and puts documents without another folder into its trash;
-the app does not ask, the trash keeps everything.
+names and are not moved or deleted one by one. The server puts the documents
+of a deleted folder into its trash, as they were only there; the app does not
+ask, the trash keeps everything.
 
 A directory Paperlark doesn't know at the place of a server folder: the folder
 and its subfolders stay where they are until the place is free, tried again
 each round and shown under Status.
 
 The inbox folder is not a server folder: it stands for the inbox flag. If the
-user deletes or renames it, the app creates it again.
+user deletes or renames it, the app creates it again, empty; a renamed one is
+a new directory like any other, its documents moved into its folder.
 ```
 
 ## 6. Documents
@@ -266,58 +301,70 @@ A document's state is the same on all three sides:
 
 ```text
     exists          yes or no
-    content         SHA-256; locally, if a program saved one name by replacing
-                    its file so the names no longer share one, the content
-                    that differs from the base
-    names           the set of its paths, e.g. {Haus/a.pdf, Steuer/a.pdf};
-                    each path stands for a folder (the directory) and the
-                    filename (the last part); a document has one filename in
-                    all its folders
-    library         documents or photos (which sync folder its names are in)
+    content         SHA-256
+    place           its path: the directory stands for the folder (or the
+                    root, or the inbox), the last part is the file name
+    library         documents or photos (which sync folder it is in)
 ```
-
-Comparing **sets of names** replaces any guessing which name moved where: a
-rename, a move, filing also, and removing one name all show up as names
-added and names removed.
 
 ```text
 THE USER'S CHANGES (LOCAL differs from BASE, REMOTE equals BASE):
 
-    no name left anywhere              → DELETE /api/documents/{id}
-                                         (into the server's trash)
-    ALL documents of a sync folder gone, the folder itself still there
-                                       → ask first: "Delete on the server" or
-                                         "Restore"; the only question the
-                                         sync asks
+    gone                               → DELETE /api/documents/{id}
+                                         (into the server's trash), after the
+                                         other jobs; if the server's revision
+                                         is newer than the base's, the edit
+                                         wins: not deleted, downloaded again
+    ALL documents of a sync folder gone (more than one), the folder itself
+    still there                        → nothing deleted; ask: "Delete on the
+                                         server" (then sent) or "Restore" (the
+                                         base is forgotten, a first sync brings
+                                         everything back); the only question
+                                         the sync asks
     content differs                    → POST /api/uploads?document_id=…
-                                         &expected_revision=<base revision>;
-                                         then link all its names to the new file
-    filename differs                   → PATCH /api/documents/{id} {filename}
-                                         (a taken name gets " (2)")
-    a folder removed from its names    → DELETE …/folders/{folder}  (rejected)
-    a folder added to its names        → PUT …/folders/{folder}  (filed by hand)
-                                         – the inbox folder: nothing; the inbox
-                                           is for new files only
+                                         &expected_revision=<base revision>
+                                         (409, changed meanwhile: again on top
+                                         of the current revision, it wins);
+                                         not while one is pending for it; once
+                                         the server has it, the base takes its
+                                         content and revision
+    place differs (renamed, moved to another folder or the root, or both)
+                                       → PATCH /api/documents/{id}
+                                         {filename, folder_id} in one call;
+                                         a taken name gets " (2)"; moved out of
+                                         a folder, the server remembers that it
+                                         does not belong there
                                          – a date folder of another month:
                                            the server corrects the capture day
-    names now in the other sync folder → PATCH /api/documents/{id} {library},
-                                         then file it there; not an image but
-                                         moved to photos → put it back, say why
+    moved into the inbox folder        → back into the inbox: Paperlark names
+                                         and sorts it again
+    in a directory that is no server folder yet
+                                       → wait for its folder job
+    new content too                    → wait until it is sent (above)
+    now in the other sync folder       → PATCH /api/documents/{id}
+                                         {library, folder_id}; refused (the
+                                         photos take images only) → it stays
+                                         where the user put it, listed under
+                                         Status as not accepted like a refused
+                                         upload, sent again once it moves or
+                                         changes; on the server it stays where
+                                         it was
+    once the server did it, the base takes the place from the disk; what the
+    server made of it (" (2)") arrives with its changes
 
 THE SERVER'S CHANGES (REMOTE differs from BASE, LOCAL equals BASE):
 
-    deleted                            → remove all its names
-    restored or new                    → download, create its names
+    deleted                            → remove its file
+    restored or new                    → download into its place
     content differs                    → download into the app's temporary
-                                         folder, then replace every name with
-                                         a hard link to it (new link first, old
-                                         name after: never a moment without
-                                         the file)
-    names differ                       → rename, link, or remove names to match
-    a place is taken by a file Paperlark doesn't know
+                                         folder, then move it over the file
+                                         (never a moment without the file)
+    place differs (renamed, moved, sorted from the inbox)
+                                       → move the file there
+    the place is taken by a file Paperlark doesn't know
                                        → leave it; try again each round, shown
                                          under Status
-    every name the app creates gets the document ID in its metadata
+    every file the app creates gets the document ID in its metadata
 
 BOTH CHANGED, one table:
 
@@ -325,21 +372,20 @@ BOTH CHANGED, one table:
                                          last and wins (ARCHITECTURE.md, 6.4)
     content: local edit, server delete → upload: the edit wins and restores it
     content: local delete, server edit → download: the edit wins
-    names: merged name by name – a name added on either side is added, a
-           name removed on either side is removed; the filename changed on
-           both → the local one, it reaches the server last
+    place changed on both              → the local one, it reaches the server
+                                         last
 
-NEW FILES (no document matched in step 4):
+NEW FILES (no document matched in step 4), copies included: a copy is a new,
+independent document, the server stores the bytes only once:
 
-    a document elsewhere has the same name and the same content (a copy):
-        replace the file by a hard link to that document's file
-        PUT /api/documents/{id}/folders/{folder}            (filed by hand)
+    below the inbox folder, or in a directory that is no server folder yet:
+        wait (a directory whose folder can't be created is shown under Status)
 
     OTHERWISE upload it:
         where it lies decides the target:
             documents folder: a folder → that folder
                               the inbox folder → the inbox (Paperlark names
-                                  and files it)
+                                  and sorts it)
                               the root → no folder
             photos folder:    a folder → that folder (a date folder YYYY/YYYY-MM
                                   sets the capture month)
@@ -352,11 +398,21 @@ NEW FILES (no document matched in step 4):
         otherwise POST /api/uploads?filename=…&library=…&folder=…|inbox=true
                       &modified_at=<the file's modification time>
         remember it in uploads, so the next round does not send it again
-        GET /api/uploads/{id} until it has a document or failed:
-            a document  → write its ID to the file; the base gets the name;
-                          the server's renaming and filing arrive as changes
+            (also after a restart)
+        refused at once (too large, not something the library takes)
+            → as "failed" below
+        GET /api/uploads/{id} each round until it has a document or failed:
+            a document  → write its ID to the file, where it is now (found by
+                          its identity if the user moved it meanwhile); the
+                          base gets it with size and time as sent, so an edit
+                          meanwhile shows as one; gone meanwhile → where it
+                          was, which the next comparison shows as deleted;
+                          the server's renaming and sorting arrive as changes
             failed      → leave the file where it is; list it under Status as
-                          not supported; upload it again only once it changes
+                          not supported; hide it from the web interface's
+                          unfinished uploads; upload it again only once it
+                          changes
+            unknown to the server → the file is new again
 ```
 
 ## 7. Executing safely
@@ -372,7 +428,7 @@ FOR each job:
     disk and base equal and does nothing.
 
     Downloads go into a temporary folder of the app on the same volume first
-    and are only then linked into place, so no half-written file ever
+    and are only then moved into place, so no half-written file ever
     appears under a document's name.
 
 Changes of the server need no journal: a round compares what the server
@@ -395,8 +451,11 @@ AT START, for each job still in the journal:
 Already there: `POST /api/sync/details` returns the rows of the documents
 (deleted ones with `deleted: true`) and folders a page of changes named, in
 the shape of the snapshot's rows; `GET /api/uploads/{id}` names the document
-once the pipeline has created it; filing a photo into a date folder of
-another month corrects its capture day.
+once the pipeline has created it; moving a photo into a date folder of
+another month corrects its capture day; `PATCH /api/documents/{id}` moves and
+renames a document in one call (`folder_id` null: into the root, also out of
+the inbox; `inbox: true` sends it through the inbox again; `library` with
+`folder_id` moves it to the other library).
 
 ## 9. Not covered yet
 
@@ -404,3 +463,43 @@ another month corrects its capture day.
   version history (section 6.4).
 - Selective sync (only some folders on this computer) and placeholders that
   download on demand are not planned.
+
+## 10. What the app shows
+
+```text
+Status        per library, a few lines: up to date or syncing, when the
+              server was last asked, offline; how many files need the user
+              (a link to that page) and how many the server is still
+              processing; the question when every document is gone
+
+Needs you     every file the sync can't handle on its own, by library,
+(own page,    each with its name, folder, the reason in one sentence, and
+badge with    what to do:
+the count)      failed     the server refused a change (the reason is its
+                           error code); sent again every round
+                           → Try again (a round now), Show in Finder
+                in the way a file Paperlark doesn't know holds the place
+                           of a server change; tried again every round
+                           → Show in Finder
+                refused    an upload or a move into the other library the
+                           server refused (e.g. not an image, a format it
+                           doesn't read); sent again once the file changes
+                           → Show in Finder, Move to trash (the system's
+                           trash; the refusal is forgotten)
+              When a round finds a file here that was not here before, the
+              app posts one system notification for all of them.
+
+Activity      the last 200 entries of both libraries, newest first, with
+(own page)    the time and, where there is one, Show in Finder or Open in
+              the web interface:
+                uploaded     a new file became a document
+                sent         the new content of a document
+                moved        renamed or moved by the user, sent
+                deleted      deleted by the user, sent
+                downloaded   a new document from the server
+                updated      new content from the server
+                placed       renamed or moved on the server, e.g. sorted
+                             from the inbox
+                removed      deleted on the server
+              The first sync records no entries of its own.
+```

@@ -317,7 +317,7 @@ This run's analysis becomes the document's current one
 Trigger folder matching
 ```
 
-### Documents, step 7: File into matching folders
+### Documents, step 7: Sort from the inbox, suggest folders
 
 ```text
 IF the document is in the trash
@@ -326,27 +326,27 @@ IF the document is in the trash
 
 The text model receives:
     all of the user's document folders with their descriptions,
-    what the user has so far put into these folders by hand
+    what lives in these folders so far
         (frequent partners, document types, tags, recent file names),
     a summary of the document
-For each folder it says: fits surely / fits maybe / does not fit
-and may suggest a new folder.
+For each folder it says: fits surely / fits maybe / does not fit, the best
+fit first, and may suggest a new folder.
 
 Paperlark decides:
-    surely fitting folders        → the document is put in automatically
-        – but never into folders the user removed it from
+    a document in the Inbox       → goes into the one folder that surely fits
+        – never into a folder the user moved it out of
         – per branch only the deepest ("Car/Insurance" rather than "Car")
-    maybe fitting folders         → suggestion only (at most 5)
+        – of several branches, the one the model named first
+        – no folder fits surely: into the root
+    any other document            → stays where it is; Paperlark never moves it
+    maybe fitting folders         → suggestion only (at most 5), shown while the
+                                    document sits in the root
     new folder                    → suggestion only, and only if nothing fits surely
-
-    The user's manual assignments are never changed.
-    Earlier automatic assignments that no longer fit are removed.
 
 IF the folders or the document changed while the model was being asked:
     discard the answer; background matching checks the document again
 OTHERWISE:
-    store assignments and suggestions
-    the document leaves the Inbox (without a fitting folder it sits in the root)
+    store the place of an Inbox document and the suggestions
 ```
 
 ### Documents, step 8: Prepare for semantic search

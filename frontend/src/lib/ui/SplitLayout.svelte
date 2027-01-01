@@ -38,6 +38,7 @@
   /* Narrow screens: the details cover the list instead of sitting next to it. */
   @media (max-width: 900px) {
     .with-pane { grid-template-columns: minmax(0, 1fr); }
-    .pane { position: fixed; inset: 0; z-index: var(--z-pane); height: auto; box-shadow: none; }
+    /* stretch: browsers align fixed boxes too, and start would size it to its content. */
+    .pane { position: fixed; inset: 0; z-index: var(--z-pane); align-self: stretch; height: auto; box-shadow: none; }
   }
 </style>

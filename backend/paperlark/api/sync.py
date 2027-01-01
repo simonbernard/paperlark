@@ -12,20 +12,14 @@ from paperlark.library import changes, folders
 
 router = APIRouter(dependencies=[Depends(require_authenticated)])
 
-# The rows a sync client mirrors: a document with its content and the folders it is in
-# (rejected and trashed memberships left out).
+# The rows a sync client mirrors: a document with its content and its place, a folder or
+# none for the root (or the inbox).
 DOCUMENT_ROWS = """
-    SELECT d.id, d.filename, d.library, d.revision, d.inbox, d.taken_on,
-           d.deleted_at IS NOT NULL AS deleted, c.sha256, c.size_bytes,
-           coalesce(json_agg(json_build_object(
-               'folder_id', m.folder_id, 'filename', m.filename, 'kind', m.kind
-           )) FILTER (WHERE m.folder_id IS NOT NULL), '[]') AS memberships
+    SELECT d.id, d.filename, d.library, d.revision, d.inbox, d.folder_id, d.taken_on,
+           d.deleted_at IS NOT NULL AS deleted, c.sha256, c.size_bytes
     FROM documents AS d
     JOIN contents AS c ON c.id = d.content_id
-    LEFT JOIN memberships AS m
-        ON m.document_id = d.id AND m.kind <> 'rejected' AND NOT m.trashed
     WHERE {where}
-    GROUP BY d.id, c.sha256, c.size_bytes
     ORDER BY d.id
 """
 

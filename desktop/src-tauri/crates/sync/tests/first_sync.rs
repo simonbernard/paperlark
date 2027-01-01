@@ -27,13 +27,13 @@ fn document(
     library: &str,
     inbox: bool,
     bytes: &[u8],
-    memberships: serde_json::Value,
+    folder: Option<&str>,
 ) -> serde_json::Value {
     // Photos were taken on 2015-04-10.
     let taken_on = (library == "photos").then_some("2015-04-10");
     json!({
         "id": id, "filename": filename, "library": library, "revision": 1, "inbox": inbox,
-        "taken_on": taken_on, "sha256": sha(bytes), "size_bytes": bytes.len(), "memberships": memberships,
+        "taken_on": taken_on, "sha256": sha(bytes), "size_bytes": bytes.len(), "folder_id": folder,
     })
 }
 
@@ -48,15 +48,10 @@ async fn server() -> MockServer {
             { "id": "f-2025", "library": "photos", "parent_id": null, "name": "2025", "path": "2025" },
         ],
         "documents": [
-            document(INVOICE, "Rechnung Müller.pdf", "documents", false, b"invoice", json!([
-                { "folder_id": "f-handwerker", "filename": "Rechnung Müller.pdf", "kind": "manual" },
-                { "folder_id": "f-steuer", "filename": "Rechnung Müller (2).pdf", "kind": "automatic" },
-            ])),
-            document(LOOSE, "Brief.pdf", "documents", false, b"letter", json!([])),
-            document(SCAN, "Scan.pdf", "documents", true, b"scan", json!([])),
-            document(PHOTO, "IMG_1.heic", "photos", false, b"photo", json!([
-                { "folder_id": "f-2025", "filename": "IMG_1.heic", "kind": "manual" },
-            ])),
+            document(INVOICE, "Rechnung Müller.pdf", "documents", false, b"invoice", Some("f-handwerker")),
+            document(LOOSE, "Brief.pdf", "documents", false, b"letter", None),
+            document(SCAN, "Scan.pdf", "documents", true, b"scan", None),
+            document(PHOTO, "IMG_1.heic", "photos", false, b"photo", Some("f-2025")),
         ],
     });
     Mock::given(method("GET"))
@@ -81,7 +76,7 @@ async fn server() -> MockServer {
 }
 
 #[tokio::test]
-async fn the_server_state_lands_on_disk_once_with_hard_links_and_ids() {
+async fn the_server_state_lands_on_disk_once_with_ids() {
     let server = server().await;
     let client = Client::new(server_url(&server.uri()).unwrap()).with_token("tok");
     let root = tempfile::tempdir().unwrap();
@@ -101,15 +96,10 @@ async fn the_server_state_lands_on_disk_once_with_hard_links_and_ids() {
     .unwrap();
 
     let invoice = root.path().join("Haus/Handwerker/Rechnung Müller.pdf");
-    let filed_also = root.path().join("Steuer/Rechnung Müller (2).pdf");
     assert_eq!(fs::read(&invoice).unwrap(), b"invoice");
+    assert!(root.path().join("Steuer").is_dir(), "empty folders too");
     assert_eq!(
-        paperlark_platform::identity(&invoice).unwrap(),
-        paperlark_platform::identity(&filed_also).unwrap(),
-        "one file under two names"
-    );
-    assert_eq!(
-        paperlark_platform::document_id(&filed_also)
+        paperlark_platform::document_id(&invoice)
             .unwrap()
             .as_deref(),
         Some(INVOICE)
@@ -125,8 +115,8 @@ async fn the_server_state_lands_on_disk_once_with_hard_links_and_ids() {
     );
     assert!(!root.path().join(".paperlark-downloads").exists());
 
-    assert_eq!((outcome.documents, outcome.names), (3, 4));
-    assert_eq!(store.counts().unwrap(), (3, 4));
+    assert_eq!((outcome.documents, outcome.names), (3, 3));
+    assert_eq!(store.counts().unwrap(), (3, 3));
     assert_eq!(store.meta("change").unwrap().as_deref(), Some("42"));
     assert_eq!(
         store.names_of(INVOICE).unwrap()[0].folder.as_deref(),
@@ -146,7 +136,7 @@ async fn the_server_state_lands_on_disk_once_with_hard_links_and_ids() {
     )
     .await
     .unwrap();
-    assert_eq!(again.names, 4);
+    assert_eq!(again.names, 3);
 }
 
 #[tokio::test]

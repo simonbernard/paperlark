@@ -3,10 +3,13 @@
 The document pipeline (step 7) and the library job both use `load_input`,
 `ask`, and `apply`, so every match follows the same rules:
 
-- Folders that clearly fit become automatic memberships, the deepest per
-  branch; folders that might fit become suggestions. Photos are never matched.
+- A document from the inbox goes into the folder that clearly fits, the
+  deepest, and the one the model names first if folders in several branches
+  do; otherwise into the root. Paperlark places nothing else.
+- Folders that might fit become suggestions, shown for open documents.
+  Photos are never matched.
 - If nothing clearly fits, the model may propose a new folder.
-- The user's manual and rejected memberships are never changed.
+- Never a folder the user moved the document out of.
 - An answer is stored only if the document's content and the folder knowledge
   are still those it was computed for; otherwise the document stays stale and
   the library job matches it again.
@@ -66,7 +69,11 @@ class MatchInput:
     library: Library
     knowledge: Knowledge
     language: str
-    manual: frozenset[UUID]
+    # Only a document in the inbox is placed; any other gets suggestions at most.
+    inbox: bool
+    # Where the document is now, if in a folder; Paperlark does not move it, but
+    # suggests nothing in that branch.
+    current: UUID | None
     rejected: frozenset[UUID]
     summary: str
     # New folders proposed for other open documents, so one topic gets one name.
@@ -76,7 +83,8 @@ class MatchInput:
 
 @dataclass(frozen=True)
 class Choice:
-    filed: dict[UUID, str] = field(default_factory=dict)
+    # The folder an inbox document goes into, with why.
+    filed: tuple[UUID, str] | None = None
     suggested: dict[UUID, str] = field(default_factory=dict)
     # (path, reason) of a folder that does not exist yet.
     new_folder: tuple[str, str] | None = None
@@ -119,18 +127,15 @@ def load_input(
     if document.analysis_id is None:
         raise ValueError("A document is matched once its analysis is done")
     settings = connection.execute("SELECT language FROM settings").fetchone()
-    own = connection.execute(
-        "SELECT folder_id, kind FROM memberships WHERE document_id = %s AND NOT trashed",
-        (document_id,),
-    ).fetchall()
     return MatchInput(
         document_id=document_id,
         analysis_id=document.analysis_id,
         library=document.library,
         knowledge=folder_knowledge or knowledge.load(connection),
         language=settings["language"] if settings else "de",
-        manual=frozenset(row["folder_id"] for row in own if row["kind"] == "manual"),
-        rejected=frozenset(row["folder_id"] for row in own if row["kind"] == "rejected"),
+        inbox=document.inbox,
+        current=document.folder_id,
+        rejected=frozenset(documents.rejected_folders(connection, document_id)),
         summary=summarize(connection, document),
         proposed=tuple(suggestions.proposed_paths(connection, exclude=document_id)),
         dismissed=frozenset(suggestions.dismissed_paths(connection)),
@@ -159,7 +164,7 @@ def deepest(candidates: dict[UUID, str], placed: set[UUID], paths: dict[UUID, st
 
 
 def choose(input: MatchInput, answer: MatchAnswer) -> Choice:
-    """Turn the model's answer into memberships and suggestions by one set of rules."""
+    """Turn the model's answer into one folder and suggestions by one set of rules."""
     by_path = {folder.path.lower(): folder.id for folder in input.knowledge.folders}
     paths = {folder.id: folder.path.lower() for folder in input.knowledge.folders}
 
@@ -174,22 +179,23 @@ def choose(input: MatchInput, answer: MatchAnswer) -> Choice:
     clear = known("clear")
     possible = {key: value for key, value in known("possible").items() if key not in clear}
     new_folder = None
-    if answer.new_folder is not None and not clear and not input.manual:
+    if answer.new_folder is not None and not clear and input.current is None:
         new_folder = proposed_folder(input, answer.new_folder, by_path)
         if isinstance(new_folder, UUID):
             possible.setdefault(new_folder, " ".join(answer.new_folder.reason.split()))
             new_folder = None
-    # The user's folders are left out before choosing the deepest, so a rejected
-    # subfolder does not hide its clearly fitting parent.
+    # Rejected folders are left out before choosing the deepest, so a rejected
+    # subfolder does not hide its clearly fitting parent. Of several branches, the
+    # one the model named first wins; dicts keep the answer's order.
     allowed = {
-        folder_id: reason for folder_id, reason in clear.items()
-        if folder_id not in input.rejected and folder_id not in input.manual
+        folder_id: reason for folder_id, reason in clear.items() if folder_id not in input.rejected
     }
-    filed = deepest(allowed, set(input.manual), paths)
-    placed = set(input.manual) | set(filed)
+    deepest_clear = deepest(allowed, set(), paths)
+    filed = next(iter(deepest_clear.items()), None) if input.inbox else None
+    placed = {item for item in (input.current, filed[0] if filed else None) if item is not None}
     candidates = {
-        folder_id: reason for folder_id, reason in possible.items()
-        if folder_id not in input.rejected
+        folder_id: reason for folder_id, reason in {**possible, **deepest_clear}.items()
+        if folder_id not in input.rejected and folder_id not in placed
         and not any(related(paths[folder_id], paths[other]) for other in placed)
     }
     suggested = dict(list(deepest(candidates, set(), paths).items())[:MAX_SUGGESTIONS])
@@ -220,9 +226,9 @@ def ask(models: ModelClient, settings: Settings, input: MatchInput) -> Choice:
 def apply(connection: Connection[Row], input: MatchInput, choice: Choice | None) -> dict[str, Any]:
     """Store a match if it is still current; `None` means the answer was unusable.
 
-    Automatic memberships become the filed folders, never touching the user's;
-    the suggestions are replaced; the fingerprints the match saw are stored.
-    An unusable answer only takes the document out of the inbox.
+    A document in the inbox goes into the chosen folder, or the root; the
+    suggestions are replaced; the fingerprints the match saw are stored. An
+    unusable answer only takes the document out of the inbox.
     """
     changes.lock(connection)
     document = documents.get(connection, input.document_id)
@@ -232,47 +238,37 @@ def apply(connection: Connection[Row], input: MatchInput, choice: Choice | None)
         or current.fingerprint != input.knowledge.fingerprint
     ):
         return result(connection, document.id, outdated=True)
-    added = removed = 0
+    placed = False
     if choice is not None:
-        automatic = {
-            row["folder_id"] for row in connection.execute(
-                """
-                SELECT folder_id FROM memberships
-                WHERE document_id = %s AND kind = 'automatic' AND NOT trashed
-                """,
-                (document.id,),
-            ).fetchall()
-        }
-        added = sum(
-            documents.add_membership(connection, document.id, folder_id, "automatic", reason)
-            for folder_id, reason in choice.filed.items() if folder_id not in automatic
-        )
-        removed = sum(
-            documents.remove_automatic(connection, document.id, folder_id)
-            for folder_id in automatic - set(choice.filed)
-        )
         suggestions.replace(connection, document.id, choice.suggested, choice.new_folder)
-    documents.leave_inbox(connection, document.id)
-    documents.settle(connection, document.id)
+    if document.inbox:
+        if choice is not None and choice.filed is not None:
+            folder_id, reason = choice.filed
+            documents.place(connection, document.id, folder_id, "paperlark", reason)
+            placed = True
+        else:
+            documents.leave_inbox(connection, document.id)
     documents.stamp_match(
         connection, document.id, input.knowledge.definitions, input.knowledge.fingerprint,
     )
-    return result(connection, document.id, added=added, removed=removed)
+    return result(connection, document.id, placed=placed)
 
 
 def result(
-    connection: Connection[Row], document_id: UUID, *,
-    added: int = 0, removed: int = 0, outdated: bool = False,
+    connection: Connection[Row], document_id: UUID, *, placed: bool = False, outdated: bool = False,
 ) -> dict[str, Any]:
-    """Where the document is and what is suggested, after a match that changed this much."""
-    paths = {folder.id: folder.path for folder in all_folders(connection)}
-    folder_ids = documents.active_folder_ids(connection, document_id)
+    """Where the document is and what is suggested, after a match that placed it or not."""
+    document = documents.get(connection, document_id)
     visible = suggestions.visible(connection, [document_id]).get(document_id, [])
     return {
-        "folders": sorted(paths[folder_id] for folder_id in folder_ids if folder_id in paths),
+        "folder": folder_path(connection, document.folder_id),
         "suggested": [item["path"] for item in visible if not item["new"]],
         "new_folder": next((item["path"] for item in visible if item["new"]), None),
-        "added": added,
-        "removed": removed,
+        "placed": placed,
         "outdated": outdated,
     }
+
+
+def folder_path(connection: Connection[Row], folder_id: UUID | None) -> str | None:
+    paths = {folder.id: folder.path for folder in all_folders(connection)}
+    return paths.get(folder_id) if folder_id is not None else None

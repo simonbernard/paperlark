@@ -62,14 +62,13 @@
   "desktop_folders_checking": "Checking the folder…",
   "desktop_folders_pick_documents": "Folder for documents",
   "desktop_folders_pick_photos": "Folder for photos",
-  "desktop_folders_hint_documents": "Your folders appear here as directories. A document in several folders still takes up space only once. New files you drop in here are uploaded.",
+  "desktop_folders_hint_documents": "Your folders appear here as directories, each document as one file in its folder. New files you drop in here are uploaded.",
   "desktop_folders_hint_photos": "Your media library: date folders like 2025/2025-07 and your own photo folders.",
   "desktop_error_folder_missing": "This folder doesn't exist anymore.",
   "desktop_error_folder_not_writable": "Paperlark can't write to this folder.",
   "desktop_error_folder_nested": "The folders for documents and photos can't be inside each other. Choose two separate folders.",
   "desktop_error_folder_on_network": "This folder is on a network drive, where changes can't be noticed reliably. Choose a folder on this computer.",
   "desktop_error_folder_in_cloud": "{service} already syncs this folder, and two sync services would get in each other's way. Choose a folder outside it.",
-  "desktop_error_folder_no_hard_links": "This drive doesn't support hard links, which Paperlark needs to keep a document in several folders. Choose a folder on another drive.",
   "desktop_error_folder_not_empty": [
     {
       "declarations": [
@@ -118,78 +117,65 @@
       }
     }
   ],
-  "desktop_sync_skipped": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "Something Paperlark doesn't know is in the way in one place. Paperlark leaves it untouched and keeps trying: {paths}",
-        "countPlural=other": "Something Paperlark doesn't know is in the way in {count} places. Paperlark leaves it untouched and keeps trying: {paths}"
-      }
-    }
-  ],
-  "desktop_sync_mirror_note": "For now the local folder mirrors the library. What you change there is uploaded only with a later version.",
   "desktop_error_local_file_failed": "A file could not be written on this computer, for example because the disk is full.",
   "desktop_error_download_damaged": "A download arrived damaged. Please try again.",
   "desktop_sync_offline": "The server can't be reached right now. Paperlark keeps trying.",
-  "desktop_sync_failed": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "One document could not be brought over yet. Paperlark keeps trying: {names}",
-        "countPlural=other": "{count} documents could not be brought over yet. Paperlark keeps trying: {names}"
-      }
-    }
-  ],
-  "desktop_sync_changes": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "One local change found. Uploading follows in a later version.",
-        "countPlural=other": "{count} local changes found. Uploading follows in a later version."
-      }
-    }
-  ],
-  "desktop_sync_change_new_file": "New: {path}",
-  "desktop_sync_change_copy": "Copy: {path}",
-  "desktop_sync_change_edited": "Edited: {path}",
-  "desktop_sync_change_moved": "Moved: {from} → {to}",
-  "desktop_sync_change_filed_also": "Also filed: {path}",
-  "desktop_sync_change_deleted": "Deleted: {path}",
-  "desktop_sync_change_new_folder": "New folder: {path}",
-  "desktop_sync_change_more": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "and one more",
-        "countPlural=other": "and {count} more"
-      }
-    }
-  ],
   "desktop_error_sync_folder_missing": "The sync folder isn't there, for example because its drive isn't connected. Paperlark waits until it's back and deletes nothing meanwhile.",
   "desktop_error_sync_folder_replaced": "Another folder now stands where the sync folder was, for example one restored from a backup. Paperlark changes nothing there. Choose it again under Folders if it should be synced.",
-  "desktop_sync_change_library": "Moved to {library}: {path}"
+  "desktop_sync_uploading": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "One new file is uploaded, Paperlark is processing it.",
+        "countPlural=other": "{count} new files are uploaded, Paperlark is processing them."
+      }
+    }
+  ],
+  "desktop_sync_everything_gone": "All files are gone from this folder. Paperlark deletes nothing on the server until you decide.",
+  "desktop_sync_delete_on_server": "Delete on the server",
+  "desktop_sync_restore": "Restore",
+  "desktop_nav_attention": "Needs you",
+  "desktop_nav_activity": "Activity",
+  "desktop_sync_attention": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "One file needs you.",
+        "countPlural=other": "{count} files need you."
+      }
+    }
+  ],
+  "desktop_sync_everything_gone_short": "Every file is gone from this folder.",
+  "desktop_sync_show": "Show",
+  "desktop_attention_none": "Nothing to do. Whatever the sync can't resolve on its own shows up here.",
+  "desktop_attention_in_the_way": "A file Paperlark doesn't know is in the way. The server's change waits until it's gone.",
+  "desktop_attention_not_sent": "Tried again with every sync.",
+  "desktop_attention_refused_again": "Paperlark tries again once the file changes.",
+  "desktop_attention_no_file": "No file",
+  "desktop_attention_retry": "Try again",
+  "desktop_attention_trash": "Move to trash",
+  "desktop_show_in_folder": "Show in folder",
+  "desktop_open_in_web": "Open in web",
+  "desktop_activity_none": "Nothing has happened yet. What the sync uploads, downloads, moves, and deletes shows up here.",
+  "desktop_activity_uploaded": "Uploaded",
+  "desktop_activity_sent": "New version uploaded",
+  "desktop_activity_moved": "Renamed or moved",
+  "desktop_activity_deleted": "Deleted",
+  "desktop_activity_downloaded": "Downloaded",
+  "desktop_activity_updated": "New version from the server",
+  "desktop_activity_placed": "Moved or sorted on the server",
+  "desktop_activity_removed": "Deleted on the server",
+  "desktop_error_upload_refused": "The server didn't accept the file."
 }

@@ -43,7 +43,7 @@ def present(
         "id": folder.id, "library": folder.library, "parent_id": folder.parent_id, "name": folder.name,
         "path": folder.path, "description": folder.description,
         "document_count": counts.get(folder.id, 0),
-        # Learned from what the user filed by hand; shown to the matching model.
+        # Learned from the documents in the folder; shown to the matching model.
         "profile": {
             "partners": [list(item) for item in profile.partners],
             "document_types": [list(item) for item in profile.document_types],
@@ -60,10 +60,9 @@ def list_folders(
         counts = {
             row["folder_id"]: row["count"] for row in database.execute(
                 """
-                SELECT m.folder_id, count(*) AS count FROM memberships AS m
-                JOIN documents AS d ON d.id = m.document_id
-                WHERE m.kind <> 'rejected' AND NOT m.trashed AND d.deleted_at IS NULL
-                GROUP BY m.folder_id
+                SELECT folder_id, count(*) AS count FROM documents
+                WHERE folder_id IS NOT NULL AND deleted_at IS NULL
+                GROUP BY folder_id
                 """
             ).fetchall()
         }
@@ -99,13 +98,13 @@ def update_folder(
 def delete_folder(
     request: Request, folder_id: UUID, _header: RequestHeader, confirm: bool = False,
 ) -> dict[str, Any]:
-    """Delete a folder and its subfolders; documents found nowhere else go to the trash."""
+    """Delete a folder and its subfolders; the documents in them go to the trash."""
     with library_errors("delete a folder"), transaction(request) as database:
-        orphans = folders.orphaned_by_deletion(database, folder_id)
-        if len(orphans) > CONFIRM_ABOVE and not confirm:
+        inside = folders.documents_in(database, folder_id)
+        if len(inside) > CONFIRM_ABOVE and not confirm:
             raise ApiError(
                 409, "confirm_trash", "Confirm moving these documents to the trash",
-                documents=len(orphans),
+                documents=len(inside),
             )
         trashed = folders.delete(database, folder_id)
         return {"deleted": str(folder_id), "trashed_documents": len(trashed)}

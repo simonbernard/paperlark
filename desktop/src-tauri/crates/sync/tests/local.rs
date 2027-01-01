@@ -16,8 +16,8 @@ struct Library {
     store: Store,
 }
 
-/// Two synchronized libraries, as a first sync leaves them. Documents: Haus/a.pdf (also in
-/// Steuer), b.pdf in the root, an inbox folder. Photos: 2026/p.jpg.
+/// Two synchronized libraries, as a first sync leaves them. Documents: Haus/a.pdf, b.pdf in
+/// the root, an empty folder Steuer, an inbox folder. Photos: 2026/p.jpg.
 struct Synced {
     documents: Library,
     photos: Library,
@@ -71,10 +71,8 @@ fn synced() -> Synced {
     folder(&documents, "f-steuer", "Steuer");
     let root = documents.root.path().to_path_buf();
     fs::write(root.join("Haus/a.pdf"), b"a").unwrap();
-    fs::hard_link(root.join("Haus/a.pdf"), root.join("Steuer/a.pdf")).unwrap();
     fs::write(root.join("b.pdf"), b"b").unwrap();
     remember(&mut documents, "Haus/a.pdf", A, Some("f-haus"));
-    remember(&mut documents, "Steuer/a.pdf", A, Some("f-steuer"));
     remember(&mut documents, "b.pdf", B, None);
     folder(&photos, "f-2026", "2026");
     fs::write(photos.root.path().join("2026/p.jpg"), b"p").unwrap();
@@ -147,23 +145,17 @@ fn nothing_changed_nothing_found_ignored_files_included() {
 }
 
 #[test]
-fn renaming_moving_and_filing_also_are_one_change_of_the_names() {
+fn renaming_and_moving_are_one_change_of_the_name() {
     let synced = synced();
     let root = synced.docs();
     fs::rename(root.join("b.pdf"), root.join("Haus/b.pdf")).unwrap();
-    fs::rename(root.join("Haus/a.pdf"), root.join("Haus/Rechnung.pdf")).unwrap();
-    fs::rename(root.join("Steuer/a.pdf"), root.join("Steuer/Rechnung.pdf")).unwrap();
-    fs::hard_link(root.join("Steuer/Rechnung.pdf"), root.join("Rechnung.pdf")).unwrap();
+    fs::rename(root.join("Haus/a.pdf"), root.join("Steuer/Rechnung.pdf")).unwrap();
 
     let observed = synced.observe();
     assert_eq!(
         observed.changes,
         vec![
-            document(
-                A,
-                &["Haus/a.pdf", "Steuer/a.pdf"],
-                &["Haus/Rechnung.pdf", "Rechnung.pdf", "Steuer/Rechnung.pdf"]
-            ),
+            document(A, &["Haus/a.pdf"], &["Steuer/Rechnung.pdf"]),
             document(B, &["b.pdf"], &["Haus/b.pdf"]),
         ]
     );
@@ -172,18 +164,19 @@ fn renaming_moving_and_filing_also_are_one_change_of_the_names() {
 }
 
 #[test]
-fn deleting_one_name_or_all_of_them() {
+fn a_second_name_of_the_file_is_a_copy_the_document_stays_at_its_place() {
     let synced = synced();
     let root = synced.docs();
-    fs::remove_file(root.join("Steuer/a.pdf")).unwrap();
+    fs::hard_link(root.join("Haus/a.pdf"), root.join("a.pdf")).unwrap();
+    assert_eq!(synced.changes(), vec![new_file("a.pdf", Some(A), root)]);
+}
+
+#[test]
+fn deleting_a_document() {
+    let synced = synced();
+    let root = synced.docs();
     fs::remove_file(root.join("b.pdf")).unwrap();
-    assert_eq!(
-        synced.changes(),
-        vec![
-            document(A, &["Haus/a.pdf", "Steuer/a.pdf"], &["Haus/a.pdf"]),
-            document(B, &["b.pdf"], &[]),
-        ]
-    );
+    assert_eq!(synced.changes(), vec![document(B, &["b.pdf"], &[])]);
 }
 
 #[test]
@@ -192,8 +185,7 @@ fn edits_in_place_and_by_replacing_the_file_with_or_without_the_id() {
     let root = synced.docs();
     // In place.
     fs::write(root.join("b.pdf"), b"b, edited").unwrap();
-    // A program writes a new file and puts it in place of one name, copying the ID along;
-    // the other name still has the old file.
+    // A program writes a new file and puts it in place of the old one, copying the ID along.
     fs::write(root.join("Haus/new"), b"a, edited").unwrap();
     paperlark_platform::set_document_id(&root.join("Haus/new"), A).unwrap();
     fs::rename(root.join("Haus/new"), root.join("Haus/a.pdf")).unwrap();
@@ -210,12 +202,7 @@ fn edits_in_place_and_by_replacing_the_file_with_or_without_the_id() {
     assert_eq!(
         changes,
         vec![
-            edited(
-                A,
-                "Haus/a.pdf",
-                &["Haus/a.pdf", "Steuer/a.pdf"],
-                &["Haus/a.pdf", "Steuer/a.pdf"]
-            ),
+            edited(A, "Haus/a.pdf", &["Haus/a.pdf"], &["Haus/a.pdf"]),
             edited(B, "b.pdf", &["b.pdf"], &["b.pdf"]),
         ]
     );
@@ -298,7 +285,7 @@ fn a_renamed_folder_is_one_change_its_documents_have_none() {
 fn a_deleted_folder_takes_its_documents_along() {
     let synced = synced();
     let root = synced.docs();
-    fs::rename(root.join("Steuer/a.pdf"), root.join("a.pdf")).unwrap();
+    fs::rename(root.join("Haus/a.pdf"), root.join("a.pdf")).unwrap();
     fs::remove_dir_all(root.join("Haus")).unwrap();
     fs::remove_dir_all(root.join("Steuer")).unwrap();
 
@@ -353,9 +340,9 @@ fn what_cant_be_read_is_never_gone() {
     use std::os::unix::fs::PermissionsExt;
     let synced = synced();
     let root = synced.docs();
-    fs::set_permissions(root.join("Steuer"), fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(root.join("Haus"), fs::Permissions::from_mode(0o000)).unwrap();
     let observed = synced.observe();
-    fs::set_permissions(root.join("Steuer"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(root.join("Haus"), fs::Permissions::from_mode(0o755)).unwrap();
 
     assert_eq!(observed.changes, vec![]);
     assert!(observed.held_documents.contains(A));
@@ -430,10 +417,10 @@ fn a_sync_folder_gone_or_replaced_stops_everything() {
 }
 
 #[test]
-fn replacing_one_name_without_the_id_is_an_edit_not_a_new_file() {
+fn replacing_the_file_without_the_id_is_an_edit_not_a_new_file() {
     let synced = synced();
     let root = synced.docs();
-    // Haus/a.pdf and Steuer/a.pdf are one file; a program replaces Haus/a.pdf and drops the ID.
+    // A program replaces Haus/a.pdf and drops the ID.
     fs::write(root.join("Haus/new"), b"a, saved").unwrap();
     fs::rename(root.join("Haus/new"), root.join("Haus/a.pdf")).unwrap();
 
@@ -457,10 +444,10 @@ mod random {
     /// What a file on disk is, as the user sees it.
     #[derive(Debug, Clone, PartialEq)]
     enum Truth {
-        /// Renamed, moved, linked, or edited in place: certainly this document.
+        /// Renamed, moved, or edited in place: certainly this document.
         Is(String),
-        /// Saved by replacing, copied with its ID, or moved to the other library: this
-        /// document, a copy of it, or a new file, depending on what else is on disk.
+        /// Saved by replacing, copied or linked with its ID, or moved to the other library:
+        /// this document, a copy of it, or a new file, depending on what else is on disk.
         Maybe(String),
         /// Created by the user.
         New,
@@ -531,12 +518,6 @@ mod random {
             files.insert((index, path.to_owned()), Truth::Is(id(number)));
         };
         add(&mut documents, 0, "Haus/a.pdf", 1, Some("f-haus"));
-        fs::hard_link(
-            documents.root.path().join("Haus/a.pdf"),
-            documents.root.path().join("Steuer/a.pdf"),
-        )
-        .unwrap();
-        add(&mut documents, 0, "Steuer/a.pdf", 1, Some("f-steuer"));
         add(&mut documents, 0, "b.pdf", 2, None);
         add(&mut documents, 0, "Haus/Alt/c.pdf", 3, Some("f-alt"));
         add(&mut documents, 0, "Eingang/d.pdf", 4, None);
@@ -704,7 +685,10 @@ mod random {
                     let to = Self::join(&self.place(rng, library), &self.fresh("pdf"));
                     fs::hard_link(self.path(library, &path), self.path(library, &to)).unwrap();
                     self.log.push(format!("link {path} → {to}"));
-                    let truth = self.files[&(library, path)].clone();
+                    // One name stays the document, the other is a copy; which one depends on
+                    // where they are.
+                    let truth = Self::loosen(&self.files[&(library, path.clone())]);
+                    self.files.insert((library, path), truth.clone());
                     self.files.insert((library, to), truth);
                 }
                 (3, Some((library, path))) => {

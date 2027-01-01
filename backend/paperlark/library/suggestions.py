@@ -2,9 +2,10 @@
 
 A match replaces a document's suggestions. Whether a suggestion is shown is
 derived when reading: only for open documents, never for a folder the user
-rejected or a branch the document already lies in, and never for a new folder
-that exists by now or that the user dismissed. Accepting or rejecting a
-suggestion is an ordinary membership, so suggestions are never cleaned up.
+moved the document out of or rejected, and never for a new folder that exists
+by now or that the user dismissed. Accepting a suggestion moves the document,
+rejecting one is remembered like moving it out, so suggestions are never
+cleaned up.
 """
 
 from __future__ import annotations
@@ -71,22 +72,16 @@ def visible(
     paths = {folder.id: folder.path for folder in folders.all_folders(connection)}
     existing = {path.lower() for path in paths.values()}
     dismissed = dismissed_paths(connection)
-    active: dict[UUID, set[UUID]] = {}
     rejected: dict[UUID, set[UUID]] = {}
     for row in connection.execute(
-        "SELECT document_id, folder_id, kind FROM memberships WHERE document_id = ANY(%s) AND NOT trashed",
-        (ids,),
+        "SELECT document_id, folder_id FROM rejections WHERE document_id = ANY(%s)", (ids,),
     ).fetchall():
-        target = rejected if row["kind"] == "rejected" else active
-        target.setdefault(row["document_id"], set()).add(row["folder_id"])
+        rejected.setdefault(row["document_id"], set()).add(row["folder_id"])
     shown: dict[UUID, list[Row]] = {}
     for row in rows:
         document_id, folder_id = row["document_id"], row["folder_id"]
         if folder_id is not None:
-            if folder_id in rejected.get(document_id, set()) or any(
-                folders.related(paths[folder_id], paths[other])
-                for other in active.get(document_id, set())
-            ):
+            if folder_id in rejected.get(document_id, set()):
                 continue
             item = {"folder_id": folder_id, "path": paths[folder_id], "new": False}
         else:
@@ -135,7 +130,7 @@ def new_folders(connection: Connection[Row]) -> list[Row]:
 
 
 def accept_new_folder(connection: Connection[Row], path: str) -> folders.Folder:
-    """Create the proposed folder and put every document it was proposed for into it."""
+    """Create the proposed folder and move every document it was proposed for into it."""
     changes.lock(connection)
     group = next(
         (item for item in new_folders(connection) if item["path"].lower() == path.strip("/").lower()),
@@ -145,7 +140,7 @@ def accept_new_folder(connection: Connection[Row], path: str) -> folders.Folder:
         raise SuggestionNotFound("No document waits for this new folder")
     folder = folders.ensure_path(connection, group["path"])
     for document in group["documents"]:
-        documents.put_in_folder(connection, document["id"], folder.id)
+        documents.place(connection, document["id"], folder.id)
     return folder
 
 

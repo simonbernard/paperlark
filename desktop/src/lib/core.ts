@@ -50,11 +50,11 @@ const CORE_MESSAGES: Record<string, () => string> = {
   folder_not_writable: m.desktop_error_folder_not_writable,
   folder_nested: m.desktop_error_folder_nested,
   folder_on_network: m.desktop_error_folder_on_network,
-  folder_no_hard_links: m.desktop_error_folder_no_hard_links,
   local_file_failed: m.desktop_error_local_file_failed,
   download_damaged: m.desktop_error_download_damaged,
   sync_folder_missing: m.desktop_error_sync_folder_missing,
   sync_folder_replaced: m.desktop_error_sync_folder_replaced,
+  upload_refused: m.desktop_error_upload_refused,
 };
 
 /** The interface's text for a failed command. */
@@ -149,24 +149,51 @@ export function removeSyncFolder(library: Library): Promise<SyncFolders> {
   return invoke("remove_sync_folder", { library });
 }
 
-/** Something the user changed in a sync folder, as the app found it; paths relative to it. */
-export type LocalChange =
-  | { kind: "new_file"; library: string; path: string; copy_of: string | null; size: number; modified: number }
-  | { kind: "document"; library: string; document: string; before: string[]; after: string[]; to_library: string | null; edited: string | null }
-  | { kind: "new_folder"; library: string; path: string }
-  | { kind: "folder_moved"; library: string; folder: string; from: string; to: string }
-  | { kind: "folder_deleted"; library: string; folder: string; path: string };
+/** A file the sync can't handle on its own: its path in the sync folder (empty if it has no
+ * file), why as an error code, and for a refused move the document it is. */
+export type Problem = { path: string; code: string; document?: string };
 
 export type LibraryStatus =
   | { state: "off" }
   | { state: "ready" }
   | { state: "running"; done: number; total: number }
   /** `checked_at`: when the server was last asked for changes, in seconds since 1970. */
-  | { state: "synced"; documents: number; checked_at: number; offline: boolean; skipped: string[]; failed: string[]; changes: LocalChange[] }
+  | { state: "synced"; documents: number; checked_at: number; offline: boolean; skipped: string[]; failed: Problem[]; uploading: number; rejected: Problem[]; question: boolean }
   | { state: "failed"; code: string; detail: string };
 
 export type SyncStatus = Record<Library, LibraryStatus>;
 
+/** The user's answer when every document of a sync folder is gone: delete them on the server
+ * too, or bring them back. */
+export function answerDeletion(library: Library, remove: boolean): Promise<void> {
+  return invoke("answer_deletion", { library, delete: remove });
+}
+
 export function loadSyncStatus(): Promise<SyncStatus> {
   return invoke("sync_status");
+}
+
+export type Happened = "uploaded" | "sent" | "moved" | "deleted" | "downloaded" | "updated" | "placed" | "removed";
+
+/** One entry of what the sync did; `at` in seconds since 1970. */
+export type ActivityEntry = { library: Library; at: number; kind: Happened; path: string; document: string | null };
+
+/** What the sync did in both libraries, newest first. */
+export function loadActivity(): Promise<ActivityEntry[]> {
+  return invoke("activity");
+}
+
+/** Shows the file in Finder or Explorer; if it is gone, the folder it was in. */
+export function reveal(library: Library, path: string): Promise<void> {
+  return invoke("reveal", { library, path });
+}
+
+/** Moves a new file the server refused into the system's trash. */
+export function trashRefused(library: Library, path: string): Promise<void> {
+  return invoke("trash_refused", { library, path });
+}
+
+/** Runs a round now: everything left is tried again. */
+export function syncNow(): Promise<void> {
+  return invoke("sync_now");
 }

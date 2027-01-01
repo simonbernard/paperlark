@@ -21,8 +21,6 @@ pub enum Problem {
     Network,
     #[error("the folder is synced by {0}")]
     Cloud(&'static str),
-    #[error("hard links don't work in this folder")]
-    NoHardLinks,
     /// Holds files Paperlark doesn't know; only empty or synced folders may be chosen.
     #[error("the folder holds {0} files without a Paperlark document ID")]
     Unknown(usize),
@@ -37,7 +35,6 @@ impl Problem {
             Problem::Nested => "folder_nested",
             Problem::Network => "folder_on_network",
             Problem::Cloud(_) => "folder_in_cloud",
-            Problem::NoHardLinks => "folder_no_hard_links",
             Problem::Unknown(_) => "folder_not_empty",
         }
     }
@@ -62,9 +59,10 @@ pub fn check(path: &Path, other: Option<&Path>) -> Result<PathBuf, Problem> {
     if let Some(service) = paperlark_platform::cloud_service(&path) {
         return Err(Problem::Cloud(service));
     }
-    if !paperlark_platform::supports_hard_links(&path).map_err(Problem::NotWritable)? {
-        return Err(Problem::NoHardLinks);
-    }
+    let probe = path.join(format!(".paperlark-probe-{}", std::process::id()));
+    std::fs::write(&probe, b"")
+        .and_then(|()| std::fs::remove_file(&probe))
+        .map_err(Problem::NotWritable)?;
     match unknown_files(&path) {
         0 => Ok(path),
         count => Err(Problem::Unknown(count)),

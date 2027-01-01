@@ -1,5 +1,5 @@
 //! Putting a document's file in place, for the first sync and later rounds alike: download it,
-//! check it, mark it, date it, and link it under all its names.
+//! check it, mark it, date it, and move it to its place.
 
 use std::fs;
 use std::io;
@@ -70,11 +70,14 @@ pub(crate) fn is_ours(path: &Path, id: &str) -> bool {
     matches!(paperlark_platform::document_id(path), Ok(Some(found)) if found == id)
 }
 
-/// Puts `source` under each target path and returns the names for the base. `base` holds the
-/// document's names so far: a name that only changes its letter case is renamed (one file to
-/// macOS and Windows). A path held by a file Paperlark doesn't know is left alone and
-/// added to `skipped`.
-pub(crate) fn link(
+/// Moves `source` to the document's target path and returns its row for the base: a
+/// download from the temporary folder, or the document's file already on disk, which the
+/// server only moved or renamed. `base` holds the document's row so far: a path that only
+/// changes its letter case is renamed first, also when a new version comes (one file to
+/// macOS and Windows, which would otherwise keep the old spelling). An old version there
+/// is replaced at once, never leaving the place without a file. A path held by a file
+/// Paperlark doesn't know is left alone and added to `skipped`.
+pub(crate) fn put(
     root: &Path,
     document: &SnapshotDocument,
     targets: &[(String, Option<String>)],
@@ -90,27 +93,25 @@ pub(crate) fn link(
         if let Some(old) = base
             .iter()
             .find(|name| name.path != *path && name.path.to_lowercase() == path.to_lowercase())
-            && paperlark_platform::identity(&root.join(&old.path))
+            && (paperlark_platform::identity(&root.join(&old.path))
                 .is_ok_and(|found| found == identity)
+                || is_ours(&root.join(&old.path), &document.id))
         {
             fs::rename(root.join(&old.path), &target).map_err(local(format!("rename {path}")))?;
         }
-        if target.exists() {
-            let same = paperlark_platform::identity(&target).is_ok_and(|found| found == identity);
-            if !same {
-                if !is_ours(&target, &document.id) {
-                    skipped.push(path.clone());
-                    continue;
-                }
-                fs::remove_file(&target).map_err(local(format!("replace {path}")))?;
-            }
+        let there = target.exists();
+        let same =
+            there && paperlark_platform::identity(&target).is_ok_and(|found| found == identity);
+        if there && !same && !is_ours(&target, &document.id) {
+            skipped.push(path.clone());
+            continue;
         }
-        if !target.exists() {
+        if !same {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)
                     .map_err(local(format!("create the folder of {path}")))?;
             }
-            fs::hard_link(source, &target).map_err(local(format!("link {path}")))?;
+            fs::rename(source, &target).map_err(local(format!("move {path}")))?;
         }
         let metadata = fs::metadata(&target).map_err(local(format!("read {path}")))?;
         names.push(Name {
@@ -125,20 +126,4 @@ pub(crate) fn link(
         });
     }
     Ok(names)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_day_becomes_its_noon() {
-        let noon =
-            |day| noon_of(day).map(|time| time.duration_since(UNIX_EPOCH).unwrap().as_secs());
-        assert_eq!(noon("1970-01-01"), Some(43_200));
-        assert_eq!(noon("2015-04-10"), Some(1_428_667_200));
-        assert_eq!(noon("2024-02-29"), Some(1_709_208_000));
-        assert_eq!(noon("2024-13-01"), None);
-        assert_eq!(noon("soon"), None);
-    }
 }

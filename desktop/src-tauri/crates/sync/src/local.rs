@@ -35,7 +35,7 @@ pub enum LocalChange {
         before: Vec<String>,
         /// Empty: no name left anywhere, the document was deleted.
         after: Vec<String>,
-        /// The other library, if all its names are now in that sync folder.
+        /// The other library, if its file is now in that sync folder.
         to_library: Option<String>,
         /// The new content's SHA-256, if it changed.
         edited: Option<String>,
@@ -340,35 +340,18 @@ pub fn observe(sides: &[Side]) -> Result<Observed, SyncError> {
             }
         }
     }
-    // The same file as one matched already, another name of it (a hard link): that document.
-    let mut same: HashMap<&str, &str> = found
-        .iter()
-        .flat_map(|(id, files)| {
-            files
-                .iter()
-                .map(move |(_, _, file)| (file.identity.as_str(), *id))
-        })
-        .collect();
     for (carried, index, path, file) in open {
-        let id = match same.get(file.identity.as_str()) {
-            Some(id) => Some(*id),
+        match carried {
             // b. Carrying the ID of a document another file is: a copy. Of a document no file
             //    is: that document, its file given a new identity (e.g. moved to another volume
             //    and back).
-            None => match carried {
-                Some(id) if found.contains_key(id) => {
-                    observed
-                        .changes
-                        .push(new_file(&sides[index], path, file, Some(id.to_owned())));
-                    continue;
-                }
-                other => other,
-            },
-        };
-        match id {
-            Some(id) => {
+            Some(id) if !found.contains_key(id) => {
                 found.entry(id).or_default().push((index, path, file));
-                same.insert(file.identity.as_str(), id);
+            }
+            Some(id) => {
+                observed
+                    .changes
+                    .push(new_file(&sides[index], path, file, Some(id.to_owned())))
             }
             // e. A new file.
             None => observed
@@ -377,7 +360,7 @@ pub fn observe(sides: &[Side]) -> Result<Observed, SyncError> {
         }
     }
 
-    // COMPARE each known document as a set of names.
+    // COMPARE each known document: one file, at one place.
     let mut ids: Vec<&&str> = documents.keys().collect();
     ids.sort();
     for id in ids {
@@ -401,17 +384,26 @@ pub fn observe(sides: &[Side]) -> Result<Observed, SyncError> {
             observed.held_documents.insert((*id).to_owned());
             continue;
         }
-        let files = found.remove(*id).unwrap_or_default();
-        // Names in both sync folders: the ones on the other side are copies.
-        let own = files.iter().any(|(at, ..)| at == index);
+        // A document is one file. If several match it (a hard link the user made, or the ID
+        // kept twice), it is the one at its place, else the one that is its file, else the
+        // first; the others are copies. One in its own sync folder comes before the other's.
+        let mut files = found.remove(*id).unwrap_or_default();
+        files.sort_by_key(|(at, path, file)| {
+            (
+                at != index,
+                !before.contains(*path),
+                !names.iter().any(|name| name.identity == file.identity),
+                path.to_string(),
+            )
+        });
         let mut kept = Vec::new();
         for (at, path, file) in files {
-            if own && at != *index {
+            if kept.is_empty() {
+                kept.push((at, path, file));
+            } else {
                 observed
                     .changes
                     .push(new_file(&sides[at], path, file, Some((*id).to_owned())));
-            } else {
-                kept.push((at, path, file));
             }
         }
         let to_library = kept

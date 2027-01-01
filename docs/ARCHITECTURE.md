@@ -11,8 +11,8 @@ Documents and photos enter background processing through web upload or a
 cross-platform app (macOS, Windows, Linux) and are indexed and made
 searchable. The app synchronizes a local folder and offers quick search via a
 global keyboard shortcut. The folder structure belongs to the user; Paperlark
-fills the user's folders on its own without imposing a structure of its own
-(section 6). Photos live in a media library ordered by date. Full-text and
+sorts what arrives through the inbox into the user's folders without imposing
+a structure of its own (section 6). Photos live in a media library ordered by date. Full-text and
 semantic search as well as questions with verifiable sources are planned.
 
 - **Home first:** Docker Compose, PostgreSQL, and optionally local models; no
@@ -24,13 +24,15 @@ semantic search as well as questions with verifiable sources are planned.
 - **Capture generically, search specifically later:** Indexing should not
   require a complete list of future questions or categories.
 - **Folders are questions:** A folder's name describes what belongs in it.
-  Paperlark assigns matching documents automatically, also to several folders,
-  and learns from what the user files or removes. Paperlark does not name
+  Every document lives in exactly one place, like a file on a disk. Paperlark
+  sorts what arrives through the inbox into the folder that fits, suggests
+  folders for the rest, and learns from where the user files and moves
+  documents. Paperlark does not name
   folders and imposes no taxonomy; this also removes any need to translate
   folder names.
-- **Automate, but invent nothing unchecked:** Every automatic assignment has a
-  reason and can be corrected by removing it; errors and uncertainty are
-  visible.
+- **Automate, but invent nothing unchecked:** Every automatic placement has a
+  reason and can be corrected by moving the document; errors and uncertainty
+  are visible.
 - **Reproducibility:** Derived data carries provenance and version and can be
   regenerated. Model responses and document contents are untrusted input, not
   instructions to the system.
@@ -71,8 +73,8 @@ production-ready application:
   within the inbox, the trash, the archive, or a folder in place
   (`/archive/<path>?q=…`), shows the
   plan as removable chips and suggested filters as chips to add; photos are not
-  searched there. Self-filling folders, the media library by date, the
-  app for synchronization and quick search are **not yet implemented**.
+  searched there. The desktop app for synchronization and quick search is
+  being built (section 6.7).
 - `POST /api/uploads` stores size-limited uploads durably under
   `data/tenants/<tenant-id>/uploads/<upload-id>/`, registers the receipt
   reference, and enqueues, in the same transaction, a job that the worker
@@ -95,7 +97,8 @@ production-ready application:
   vision model, text and HTML decoded), determine document type, date,
   attributes (including the partner), tags, and a file name with a text model
   in step 5, are registered in a folder, the root, or the inbox in step 6,
-  and are assigned to matching folders in step 7 (section 6).
+  and, from the inbox, are sorted into the folder that fits in step 7
+  (section 6).
   For photos, step 4 has the vision model describe them, step 5 determines
   attributes and tags with its own prompt, and step 6 places them in the photo
   folder or date folder. Both finally embed text chunks per page, and one
@@ -112,6 +115,9 @@ production-ready application:
   folder changes trigger a matching job that gives uploads precedence. Folder,
   document, media library, snapshot, and change feed APIs exist; the sync app
   does not yet.
+
+- Every document has exactly one place (section 6.2), in the web interface
+  and in the sync folders alike.
 
 Details on local use are in the [README](../README.md).
 
@@ -201,15 +207,14 @@ determine the physical path.
 not appear in the new overview. They are not deleted automatically because of
 this, however.
 
-### 4.2 Folders, memberships, and local projection
+### 4.2 Folders and local projection
 
-The user's folders and the assignment of documents to them live in the
-database. The hash archive does not reflect this structure. A document has no
-single primary location but any number of memberships in folders; a photo
-lives in at most one photo folder of the media library, otherwise in its root. The app's local folder is a projection of this model: each
-membership is a file name there, and several names of the same document are
-hard links to one file. Section 6 describes folders, memberships, media
-library, and the synchronization contract.
+The user's folders and where each document lives are in the database. The hash
+archive does not reflect this structure. Every document and every photo lives
+in exactly one place: a folder of its library, the root, or the inbox. The
+app's local folder is a projection of this: one file per document, at its
+place. Section 6 describes folders, media library, and the synchronization
+contract.
 
 ### 4.3 Data model
 
@@ -254,8 +259,9 @@ Guidelines:
   location, and capture day of a photo are decided by registration
   (`library/placement.py`).
 - **Features and folders are separate.** The model's features belong to the
-  analysis and change with each new one. Folders and file names belong to the
-  user; Paperlark changes only automatic memberships (section 6.2).
+  analysis and change with each new one. Folders, places, and file names
+  belong to the user; Paperlark places only what arrives through the inbox
+  (section 6.2).
 - **Text does not belong in JSONB.** Page text is in `analysis_pages.text`;
   a generated `tsvector` column with a GIN index replaces a separate indexing
   step. JSONB is reserved for format-dependent technical data, attribute
@@ -277,12 +283,12 @@ Guidelines:
 | `contents` | Hash, size, format, MIME type, archive path (relative to the tenant's directory), technical data, preview, capture time from the metadata | 2–3 |
 | `analyses` | Analysis of a run (ID = run ID): library, name suggestion (documents only), model and prompt version of the facts, embedding model | 4–8 |
 | `analysis_pages` | Text and, where applicable, image description per page, origin (`text_layer`, `vision`, `plain`, `html`), model, search vector | 4 |
-| `documents` | Library (`documents`/`photos`), file name, current content and current analysis, revision, inbox state, capture day (photos), fingerprints of the last folder matching, deletion time | 6 |
+| `documents` | Library (`documents`/`photos`), place (folder, none for the root), who placed it (user or Paperlark), file name (unique per place), current content and current analysis, revision, inbox state, capture day (photos), fingerprints of the last folder matching, deletion time | 6–7 |
 | `folders` | The user's folders: library (`documents`/`photos`, inherited by subfolders), name, parent folder, description | User |
 | `suggestions` | Suggestions of the last matching per document: existing folder or new path, reason | 7 |
 | `dismissed_folder_paths` | New folder paths dismissed by the user | User |
-| `memberships` | Document per folder: manual, automatic, or rejected, name in the folder, reason | 6–7 |
-| `changes` | Gapless change feed for documents, memberships, and folders | all |
+| `rejections` | Folders the user moved a document out of: Paperlark never sorts or suggests it there again | User |
+| `changes` | Gapless change feed for documents and folders | all |
 | `analysis_attributes` | Attributes per analysis including document type, date on the document, amounts and currency, additionally as date or number | 5 |
 | `analysis_tags` | Tags per analysis | 5 |
 | `analysis_chunks` | Text chunks per page, and one without a page holding the facts and tags, with embedding (`vector(1024)`, HNSW index for cosine) and model | last |
@@ -312,16 +318,16 @@ deletions.
 In short: accept the completed upload, detect MIME type and format, verify
 the content, hash it, and secure it in the archive; then extract technical
 data, previews, and text depending on the format. A model call reads features
-(including the partner) and a file name suggestion from the text; then the
-document is matched against the folders and added to or removed from
-automatic memberships (section 6.2). The full-text index is created
+(including the partner) and a file name suggestion from the text; then a
+document from the inbox is sorted into the folder that fits, and an open one
+receives folder suggestions (section 6.2). The full-text index is created
 automatically from the stored text; optional embeddings run as a separate
 step. Inapplicable steps are skipped with a reason.
 
 Import, input state, step execution, and technical job have separate states.
 Retries and lost leases must not take over outdated results. On an edit the
 same document remains; the pipeline runs again for the new content because it
-may have changed fundamentally. Name and manual folders are kept. Identical
+may have changed fundamentally. Name and place are kept. Identical
 inputs share only the original and technical data; every run analyzes anew.
 Improved OCR or a model change requires a new run; targeted reprocessing does
 not exist yet.
@@ -356,7 +362,7 @@ document type, date, or name suggestion. The model may miss or misrender text;
 a quality check is not implemented. An image in the document library, by
 contrast, is read by the document pipeline as a page.
 
-## 6. Self-filling folders and media library
+## 6. Folders, the sorting inbox, and media library
 
 ### 6.1 Features
 
@@ -400,51 +406,53 @@ predefined taxonomy.
 
 - **Name as definition:** A folder's name, optionally supplemented by a
   description, defines what belongs in it, such as `Car`, `Taxes 2024`, or
-  `Kids School`. A new folder fills with matching documents from the
-  archive; new documents are added automatically.
-- **Several folders per document:** A car insurance invoice can be in `Car`,
-  `Insurance`, and `Taxes 2024` at the same time. Each membership is
-  *manual* (the user filed the file there), *automatic* (Paperlark assigned
-  it), or *rejected* (the user removed it there).
-- **Learning from user actions:** Manual members are positive, rejected ones
-  negative examples of the folder. A rejected membership is never created
-  automatically again. From the manual members Paperlark derives a folder
-  profile (section 6.5).
-- **Consistent in both directions:** Paperlark adds automatic memberships and
-  removes them again when a document no longer fits after a content change or
-  a folder no longer fits after a rename. Paperlark never changes manual and
-  rejected memberships. Automatic removal may later become switchable via a
-  setting.
+  `Kids School`. New documents from the inbox are sorted into it.
+- **One place per document:** Every document is in exactly one place: a
+  folder, the root, or the inbox, like a file on a disk. A car insurance
+  invoice is in `Car` or in `Insurance`, not in both; search and filters find
+  it across folders by partner, type, and tags. Paperlark remembers who placed
+  it: the user (uploaded into a folder, moved there, a suggestion accepted) or
+  Paperlark (sorted from the inbox), which the interface shows as "Filed by
+  Paperlark".
+- **Paperlark sorts only the inbox:** A document arriving through the inbox is
+  placed once: into the folder that fits for sure, otherwise into the root.
+  After that, Paperlark never moves a document; only the user does. A new or
+  renamed folder pulls in no documents; documents in the root receive it as a
+  suggestion.
+- **Learning from user actions:** The documents in a folder are its examples,
+  whoever placed them; from them Paperlark derives a folder profile (section
+  6.5). A placement the user leaves in place counts as accepted. If the user
+  moves a document out of a folder, Paperlark remembers that it does not
+  belong there (`rejections`): it is never sorted or suggested there again,
+  and it no longer counts as an example.
 - **Matching:** A model call receives the document's summary and features as
   well as all folder paths with description, profile, and some example file
-  names. The model names matching folders with a reason and distinguishes
-  "fits for sure" from "might fit" (section 6.5). New and changed documents are
-  matched this way at the end of the document pipeline; after new, renamed,
-  and moved folders, a job matches all documents again (section 6.5).
+  names. The model names the folder that fits for sure, if any, with a reason,
+  and folders that might fit (section 6.5). Documents from the inbox are
+  matched at the end of the document pipeline; after new, renamed, and moved
+  folders, a job renews the suggestions for open documents (section 6.5).
   Embedding prefilters for very large archives are possible but not planned
   as long as one call sees all folders.
-- **Lowest match:** The path gives a subfolder its meaning
-  (`Car/Insurance`). If the model chooses `Car` and `Car/Insurance`,
-  only the lowest folder of the branch becomes a member; several branches
-  remain possible.
-- **Root as waiting area:** A document without folder membership lives in the
-  root of the document area. If it fits an existing or later created folder,
-  it automatically becomes a member there and leaves the root; if it loses its
-  last automatic membership, it falls back into the root. There is no
-  "Unsorted" folder.
+- **Lowest match, one best fit:** The path gives a subfolder its meaning
+  (`Car/Insurance`). If the model chooses `Car` and `Car/Insurance`, the
+  lowest folder wins. If folders in different branches fit for sure, the one
+  the model rates the best fit wins.
+- **Root as waiting area:** A document without folder lives in the root of its
+  area. It is open, receives suggestions, and stays there until the user files
+  it. There is no "Unsorted" folder.
 - **Inbox:** The document area and the media library each have an inbox for
   users who do not want to name and sort themselves. A document in the inbox
-  receives the suggested file name from step 5 and goes into the matching
-  folders, otherwise into the root. A photo from the inbox keeps its name and
+  receives the suggested file name from step 5 and goes into the folder that
+  fits, otherwise into the root. A photo from the inbox keeps its name and
   goes into its date folder. The inbox never changes the library. Until then a
   document remains in the inbox. The app creates the inbox locally and names
   it once in the user's language; the server knows only the feature "came via
   the inbox". A web upload without a folder corresponds to the inbox.
-- **File name:** It belongs to the document and is the same in all folders.
-  Paperlark keeps the name the user gave; only documents from the inbox
-  receive the name suggestion from step 5; Paperlark puts the document date
-  from the facts in front, or the upload day if it states none. Photos are
-  never renamed.
+- **File name:** It belongs to the document and is unique in its place; a
+  taken name gets " (2)". Paperlark keeps the name the user gave; only
+  documents from the inbox receive the name suggestion from step 5; Paperlark
+  puts the document date from the facts in front, or the upload day if it
+  states none. Photos are never renamed.
 
 ### 6.3 Media library
 
@@ -458,7 +466,7 @@ the desktop app's photos folder stays there. Date folders are normal folders
 that the user can also create empty. Paperlark never sorts photos itself
 beyond that. Taken out of its folder, a photo lies in the root; if its folder
 is deleted, the photos go to the trash like documents and, on restore, into
-their date folder. For the capture time these sources apply in this order: capture
+the root. For the capture time these sources apply in this order: capture
 date from the image metadata (EXIF, for PNG also eXIf, text, and XMP data),
 otherwise the file's modification date, which the client provides on upload
 in its local time (sync app and browser know it), otherwise the receipt date.
@@ -470,7 +478,7 @@ that is a correction of the capture date: the day of the month is kept,
 truncated to the end of the month. The attribute `document_date` is separate
 from this: it is the date shown on the content, such as on a photographed
 receipt, and is absent for photos without a visible date. Photos do not take
-part in self-filling folders and have no multiple filing. The app shows the
+part in folder matching. The app shows the
 media library as a gallery like on a phone: timeline, thumbnails, full screen,
 and search, also over the image description.
 
@@ -490,51 +498,49 @@ is not matched. Only images can become photos.
 The app synchronizes one selected local folder each for documents and for the
 media library; it translates this into the library (`library`) at the server,
 which knows no names of these main folders. The document folder is a
-projection of the archive: each membership of a document is a file name there,
-and all names of the same document are **hard links** to one file.
-A document in three folders thus takes up storage only once, and there is no
-"original" and no "shortcut": all names are equivalent. Changes made through
-one name are visible through all; a file disappears only with its last name.
+projection of the archive: each document is one file at its place, the
+folders are directories.
 
-During setup the app checks that hard links work in the chosen folder, that
-it is not inside a cloud sync folder (Dropbox, OneDrive, iCloud, and similar)
-or on a network share, where file system events are unreliable, and that it
-is empty or holds only files synchronized before (with a document ID, e.g.
-after reinstalling); otherwise it rejects it. The document ID is additionally
-stored in the file's metadata (extended attributes or Alternate Data Stream)
-so that the app recognizes documents even after moving, restoring, or
-recreating them. The app performs automatic changes locally; it does not
-treat its own operations as user actions again. It ignores system and
-temporary files (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `~$` lock files,
-`*.tmp`, `*.part`, names starting with a dot).
+During setup the app checks that the chosen folder is not inside a cloud sync
+folder (Dropbox, OneDrive, iCloud, and similar) or on a network share, where
+file system events are unreliable, and that it is empty or holds only files
+synchronized before (with a document ID, e.g. after reinstalling); otherwise
+it rejects it. The document ID is additionally stored in the file's metadata
+(extended attributes or Alternate Data Stream) so that the app recognizes
+documents even after moving, restoring, or recreating them. The app performs
+automatic changes locally; it does not treat its own operations as user
+actions again. It ignores system and temporary files (`.DS_Store`,
+`Thumbs.db`, `desktop.ini`, `~$` lock files, `*.tmp`, `*.part`, names
+starting with a dot).
 
 Both folders hold a visible inbox folder named in the library's language
 ("Eingang", "Inbox"); it stands for the server's inbox flag, not for a folder.
 In the photos folder a photo dropped there goes into its date folder; one
-dropped into the root stays there, like a document. Folders are synchronized before files, parents before children: a
-file is uploaded into a folder or filed there only once the server knows the
-folder. Renaming a directory is one change of the folder, not a move of each
-file in it, and deleting a directory with its files is one deletion of the
-folder, not a deletion of each file.
+dropped into the root stays there, like a document. Folders are synchronized
+before files, parents before children: a file is uploaded into a folder or
+moved there only once the server knows the folder. Renaming a directory is
+one change of the folder, not a move of each file in it, and deleting a
+directory with its files is one deletion of the folder, not a deletion of
+each file.
 
 How the app implements this table is described in [SYNC.md](SYNC.md).
 
 | User action (in any folder) | Handling |
 |---|---|
-| Put a new file into a folder | New document, manual member of this folder; if the folder is new, the app first creates it via the folder API. The pipeline runs; further matching folders automatically receive a name of the same file. |
-| Put a new file into the root | New document without folder; if it fits a folder, it is sorted there and leaves the root. |
-| Put a new file into the inbox | Processing, new file name, sorting into matching folders, otherwise into the root; photos keep their name and go into their date folder. |
-| Edit and save a file | New content of the same document; the pipeline runs again, including folder matching. If an application saves by replacing the file, the connection to the other names is broken: the app replaces them with hard links to the new version. |
-| Delete a file in one of several folders | The membership there is rejected; the other names remain. |
-| Delete the last name of a file | The document is soft-deleted and lands in the app's trash, for now without a time limit. If the file reappears, for example from the operating system's trash or a backup, the deletion is undone based on the document ID; a new version of a deleted document also restores it (edit wins over delete). |
-| Rename a file | The document is renamed, in all folders. If the name is taken in a folder, it gets " (2)" there. |
-| Move a file to another folder | Rejected in the source folder, manual in the target folder. Other folders remain untouched. |
-| Move a photo to another month folder of the media library | The photo leaves its previous folder; the capture date is corrected (same day in the target month, at most the end of the month). If the name is taken there, it gets " (2)". Moved to another photo folder, the date stays. |
-| Move a file between media library and document area | The library changes, the name stays. In a document folder the file becomes a manual member (in the root without folder); in a photo folder it becomes a photo, in a date folder with that month as capture date. The pipeline of the new library analyzes it anew. Only images can become photos; otherwise the app puts the file back. |
-| Copy a file | Same name and same content: the same document, the copy becomes a hard link and manual member of the target folder. Different name (such as "Copy"): a new, independent document; the server still stores the bytes only once. |
-| Create a folder | The folder pipeline fills it with matching documents. |
-| Rename a folder | The same folder with a new definition; manual members remain, automatic ones are matched again. |
-| Delete a folder | The folder and its memberships are dropped; documents without another folder go to the trash. The app does not ask first: the server's trash keeps everything without a time limit. |
+| Put a new file into a folder | New document in this folder, placed by the user; if the folder is new, the app first creates it via the folder API. The pipeline runs. |
+| Put a new file into the root | New document in the root; it stays there and receives folder suggestions. |
+| Put a new file into the inbox | Processing, new file name, sorted into the folder that fits, otherwise into the root; photos keep their name and go into their date folder. The app moves the file there. |
+| Edit and save a file | New content of the same document; the pipeline runs again, the place stays. |
+| Delete a file | The document is soft-deleted and lands in the trash, for now without a time limit. If the file reappears, for example from the operating system's trash or a backup, the deletion is undone based on the document ID; a new version of a deleted document also restores it (edit wins over delete). |
+| Rename a file | The document is renamed. If the name is taken in its place, it gets " (2)". |
+| Move a file to another folder or the root | The document moves there, placed by the user. Moved out of a folder, Paperlark never sorts or suggests it there again. |
+| Move a file into the inbox (in the web interface: Sort again) | The document goes through the inbox again: Paperlark names it and sorts it into the folder that fits, never the one it left, otherwise into the root. |
+| Move a photo to another month folder of the media library | The photo moves; the capture date is corrected (same day in the target month, at most the end of the month). If the name is taken there, it gets " (2)". Moved to another photo folder, the date stays. |
+| Move a file between media library and document area | The library changes, the name stays; the document goes into the chosen folder or root (a photo into a date folder with that month as capture date). The pipeline of the new library analyzes it anew. Only images can become photos; another file stays where the user put it, is listed under Status as not accepted, and stays where it was on the server. |
+| Copy a file | A new, independent document; the server still stores the bytes only once. |
+| Create a folder | A new, empty folder; open documents may receive it as a suggestion. |
+| Rename or move a folder | The same folder with a new definition; its documents stay in it. |
+| Delete a folder | The folder, its subfolders, and the documents in them go to the trash; documents moved out before stay. The app does not ask first: the server's trash keeps everything without a time limit. |
 | Change the same file on two devices before syncing | The version that reached the server last wins; the other is lost because there is no version history. |
 | Delete files while the app is not running | They count as deleted at the next start, as with other sync clients; the server's trash keeps them. If every file is gone but the folder is still there, the app asks first whether to delete on the server or restore. |
 | Folder not reachable, or another folder in its place (e.g. restored from a backup) | The sync pauses and says so under Status; nothing is deleted. A replaced folder is synchronized again once chosen again. |
@@ -548,76 +554,72 @@ the local folder. How the app is built is described in section 6.7.
 
 ### 6.5 Learning, suggestions, and new folders
 
-Paperlark assigns only what fits for sure; everything uncertain becomes a
-suggestion to the user. Every user decision is a manual or rejected membership
-and thus also learning material. There is no further state for "accepted" or
-"dismissed".
+Paperlark places only what arrives through the inbox and fits for sure;
+everything uncertain becomes a suggestion to the user. Where the user places a
+document, and from where they move it, is learning material.
 
-- **Folder profile:** From a folder's manual members Paperlark derives what
+- **Folder profile:** From the documents in a folder Paperlark derives what
   typically lives in it: frequent partners, document types, and tags. The
   profile is computed from the data on every matching, not stored and not
-  written by the model; it therefore can neither become stale nor amplify its
-  own errors. Automatic members do not count because they are not confirmed.
-  The user's description remains unchanged and takes precedence; the app shows
-  the profile on the folder.
-- **Two levels in matching:** Folders that fit for sure become automatic
-  memberships as before. Folders that only might fit become *suggestions* with
-  a reason, at most five per document. Suggestions follow the same rules as
-  assignments: only known folders, the lowest per branch, no rejected ones,
-  and none the document is already in; a branch with a sure match receives no
-  suggestion.
+  written by the model, so it never becomes stale. Documents Paperlark sorted
+  there count too: a placement the user leaves in place is accepted, one they
+  correct by moving leaves the folder and its profile. The user's description
+  remains unchanged and takes precedence; the app shows the profile on the
+  folder.
+- **Two levels in matching:** For a document from the inbox, the folder that
+  fits for sure is where it goes, the best fit if several do. Folders that only might fit become
+  *suggestions* with a reason, at most five per document. Suggestions follow
+  the same rules: only known folders, the lowest per branch, none the user
+  moved the document out of, and not its own folder.
 - **New folder as suggestion:** If no folder fits for sure and the content is,
   in the model's assessment, a new topic, it additionally suggests a new
   folder: name in the user's language, optionally under an existing folder,
   with a reason. The model sees open suggestions for new folders on the next
   matching so that the same topics receive the same name. The web app groups
   documents with the same suggested path; accepting creates the folder and
-  makes these documents manual members, after which the library job fills it
-  like any new folder. Dismissing remembers the path so that it is not
-  suggested again.
+  moves these documents into it. Dismissing remembers the path so that it is
+  not suggested again.
 - **Open documents:** Open is what nobody has put anywhere yet: a document in
   the root. Only open documents receive suggestions. The web app shows all
   open documents as "Unassigned" with their suggestions; there is still no
   "Unsorted" folder. Suggestions are not part of the local projection; the
-  sync client sees only their consequences, the memberships.
-- **Suggestions resolve themselves:** Accepting creates a manual membership,
-  rejecting a rejected one. If the user files the file locally, a manual
-  membership is created as well, and the document is no longer open. In every
-  case the suggestion disappears without being deleted; the next matching
-  replaces a document's suggestions completely.
+  sync client sees only their consequences: moved files.
+- **Suggestions resolve themselves:** Accepting moves the document into the
+  folder; dismissing a folder suggestion remembers that the document does not
+  belong there. If the user files the file locally, it is no longer open. In
+  every case the suggestion disappears without being deleted; the next
+  matching replaces a document's suggestions completely.
 - **Current is what fits today's folder state:** Every matching remembers
   which folder state it saw, as two fingerprints: the *definitions* (paths and
   descriptions) and the *knowledge* (definitions, profiles, examples). A new
   version of the matching prompt does not automatically rematch the existing
-  documents. A document is stale if it has never been matched or was matched
-  with different content, if the definitions have changed, or – only if it is
-  open – if the knowledge has changed. Filed documents count as decided;
-  otherwise every learning step would rematch the whole archive. Photos are
-  never matched. A model response is taken over only if it fits the folder
-  state at save time; otherwise the document stays stale and is matched again.
-  There are no timestamp comparisons and no jobs per folder.
-- **One job keeps the library current:** Every change of the library by the
-  user or registration triggers a coalesced job, one per tenant, that matches
-  all stale documents and then renews the folder suggestions. The changes it
-  writes itself do not trigger it again. It never runs twice; changes during a
-  run lead to exactly one further run. If nothing is stale, it calls no model.
-  Uploads have a higher job priority: if one is waiting, the job ends its run
-  after the current document and requests another, so that an upload waits for
-  at most one running model call. Because the examples are the most recently
-  filed files, every manual filing changes the knowledge and rematches open
-  documents.
+  documents. An open document is stale if it has never been matched or was
+  matched with different content, or if the definitions or the knowledge have
+  changed. Filed documents are never matched again: Paperlark does not move
+  them. Photos are never matched. A model response is taken over only if it
+  fits the folder state at save time; otherwise the document stays stale and
+  is matched again. There are no timestamp comparisons and no jobs per folder.
+- **One job keeps the suggestions current:** Every change of the library by
+  the user or registration triggers a coalesced job, one per tenant, that
+  matches all stale open documents and then renews the folder suggestions.
+  The changes it writes itself do not trigger it again. It never runs twice;
+  changes during a run lead to exactly one further run. If nothing is stale,
+  it calls no model. Uploads have a higher job priority: if one is waiting,
+  the job ends its run after the current document and requests another, so
+  that an upload waits for at most one running model call.
 
 ### 6.6 Implementation
 
-Library, folders, memberships, and change feed live in
+Library, folders, places, and change feed live in
 `backend/paperlark/library/` and are shared by API, pipeline steps, and
 worker jobs:
 
 - `knowledge.py`: folder knowledge (paths, descriptions, profiles, examples),
   fingerprints, and the selection of stale documents.
 - `matching.py`: prompt, response schema, `choose` (branch rule, suggestions,
-  new folder), and `apply` (the only place that stores matching results, and
-  only if analysis and knowledge still match).
+  new folder), and `apply` (the only place that stores matching results: the
+  place of an inbox document and the suggestions, and only if analysis and
+  knowledge still match).
 - `placement.py`: where a new upload goes and what it is called, per library
   (`decide_document`, `decide_photo`).
 - `suggestions.py`: replacing, filtered display, accepting or dismissing new
@@ -668,8 +670,11 @@ made on this computer (`local.rs`: after file system events, every 5 minutes,
 and before applying the server's changes, both sync folders are scanned
 completely and compared with the base; a change counts once two scans agree;
 shown on the Status page, and the server's changes leave those documents
-alone), and CI builds for all three systems. Those changes are not uploaded
-yet. The palette and the web interface share the
+alone), uploading new files and creating new folders, and edited files as
+new versions (`push.rs`), renames, moves, and renamed or moved folders
+(`names.rs`), deletions (`deletes.rs`; if every document of a sync
+folder is gone, the app asks first), and CI builds for all three systems. The
+palette and the web interface share the
 plan chips and passages (`frontend/src/lib/search/plan.ts`); search requests
 and photo thumbnails (`preview://<document id>`) go through the core, so the
 token never reaches a web view. Everything else in this
@@ -680,7 +685,7 @@ section is still planned.
   identity, folders, last change ID, queue of pending operations), and the
   reconciler. It does not depend on Tauri and is tested with an in-memory file
   system and a fake server, one test per row of the table in section 6.4.
-- `src-tauri/crates/platform`: hard links, file identity (device and inode,
+- `src-tauri/crates/platform`: file identity (device and inode,
   or the NTFS file index), the document ID in the file's metadata (extended
   attribute `user.paperlark.id` on Linux, `com.paperlark.id` on macOS,
   Alternate Data Stream `paperlark.id` on Windows), file system watching, and
@@ -704,15 +709,18 @@ fonts, and components, opaque everywhere):
   On macOS the app shows a Dock icon only while its window is open. GNOME
   shows no tray without an extension, so starting the app again opens the
   window.
-- **App window:** status and settings only – sync state and recent
-  activity, the two folders (change, pause), the search shortcut, account
-  (server, email, sign out), autostart, language, updates. Creating folders,
-  filing documents, and suggestions stay in the web interface and the file
-  manager.
+- **App window:** status and settings only – sync state, files that need
+  the user, recent activity, the two folders (change, pause), the search
+  shortcut, account (server, email, sign out), autostart, language, updates.
+  Creating folders, moving documents, and suggestions stay in the web
+  interface and the file manager. Status shows each library in a few lines
+  with counts; every file the sync can't handle on its own is listed on its
+  own page with the reason and what to do, and what the sync did on another
+  (SYNC.md, section 10).
 - **Quick search palette** (below).
 
-Onboarding: sign in, choose the documents folder (checked for hard links and
-cloud sync folders), choose the photos folder or skip it, see how much will
+Onboarding: sign in, choose the documents folder (checked for cloud sync
+folders and network shares), choose the photos folder or skip it, see how much will
 be downloaded, and learn the shortcut. The app suggests no locations; the
 user picks both folders.
 

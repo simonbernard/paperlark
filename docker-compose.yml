@@ -75,6 +75,39 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Dumps the database on start and then every BACKUP_INTERVAL seconds into
+  # ${DATA_PATH}/backups, keeping the newest BACKUP_KEEP dumps.
+  db-backup:
+    image: pgvector/pgvector:pg17          # same version as db, so pg_dump matches
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-paperlark}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-paperlark}
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - ${DATA_PATH:-./data}/backups:/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        while true; do
+          file=/backups/paperlark-$$(date -u +%Y%m%d-%H%M%S).dump
+          if pg_dump --format=custom --file="$$file.tmp"; then
+            mv "$$file.tmp" "$$file"
+            echo "Wrote $$file"
+            ls -1t /backups/paperlark-*.dump | tail -n +$$((BACKUP_KEEP + 1)) | xargs -r rm --
+          else
+            rm -f "$$file.tmp"
+            echo "Backup failed" >&2
+          fi
+          sleep "$$BACKUP_INTERVAL"
+        done
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
   # Optional local model (CPU)
   ollama-cpu:
     image: ollama/ollama

@@ -45,9 +45,7 @@
   });
 
   const info = $derived(shown?.id === id ? shown.info : undefined);
-  const folder = $derived(
-    info?.memberships.find((item) => !item.trashed && item.kind !== "rejected")?.path ?? null,
-  );
+  const folder = $derived(info?.folder?.path ?? null);
 </script>
 
 <div class="info">

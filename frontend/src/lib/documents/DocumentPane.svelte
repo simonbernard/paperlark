@@ -3,12 +3,13 @@
   import Download from "@lucide/svelte/icons/download";
   import FileText from "@lucide/svelte/icons/file-text";
   import FolderInput from "@lucide/svelte/icons/folder-input";
-  import FolderMinus from "@lucide/svelte/icons/folder-minus";
+  import Inbox from "@lucide/svelte/icons/inbox";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
   import ImageIcon from "@lucide/svelte/icons/image";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Trash from "@lucide/svelte/icons/trash-2";
   import X from "@lucide/svelte/icons/x";
+  import { untrack } from "svelte";
   import { m } from "../../paraglide/messages";
   import { message, previewKind, request, send, type DocumentDetail, type PageText, type Suggestion } from "../api";
   import { folderStore as storeOf, TOP } from "../folders/folders.svelte";
@@ -23,6 +24,7 @@
   import Pane from "../ui/Pane.svelte";
   import Picker from "../ui/Picker.svelte";
   import Section from "../ui/Section.svelte";
+  import { uploads } from "../uploads/uploads.svelte";
 
   type Props = {
     id: string;
@@ -45,17 +47,15 @@
   let pages = $state<PageText[] | null>(null);
   let pagesError = $state("");
 
-  const folders = $derived(
-    detail?.memberships.filter((item) => !item.trashed && item.kind !== "rejected") ?? [],
-  );
+  const place = $derived(detail?.folder ?? null);
   const preview = $derived(previewKind(detail?.content.preview_path ?? null));
-  // A photo lives in exactly one folder of the media library; it moves rather than being filed.
   const photo = $derived(detail?.library === "photos");
   const folderStore = $derived(storeOf(detail?.library ?? "documents"));
-  const here = $derived(photo ? undefined : folders.find((item) => item.folder_id === folderId));
-  // Folders the document could still be filed in, or a photo moved to: every folder except its current ones.
-  const addable = $derived(
-    folderStore.places().filter((place) => place.value !== TOP && !folders.some((item) => item.folder_id === place.value)),
+  // The folder on screen is the document's own: the pane offers to take it out.
+  const here = $derived(!photo && place && place.id === folderId ? place : undefined);
+  // Where it can move: every folder but its own, and the root if it is in a folder.
+  const movable = $derived(
+    folderStore.places().filter((option) => option.value === TOP ? place !== null : option.value !== place?.id),
   );
   const fileLine = $derived(
     detail
@@ -64,7 +64,6 @@
         detail.content.format.toUpperCase(),
         formatBytes(detail.content.size_bytes),
         m.documents_pane_added({ date: formatDate(detail.created_at, "long") }),
-        detail.revision > 1 && m.documents_pane_version({ version: detail.revision }),
       ].filter(Boolean).join(" · ")
       : "",
   );
@@ -92,6 +91,17 @@
     pages = null;
     pagesError = "";
     void load(id);
+  });
+
+  // A finished upload may be a new version of this document: it loads again, in place.
+  let settled = uploads.settled;
+  $effect(() => {
+    if (uploads.settled === settled) return;
+    settled = uploads.settled;
+    untrack(() => {
+      if (textOpen) pages = null;
+      void load(id);
+    });
   });
 
   // The full text can be long, so it loads only once someone opens it.
@@ -128,17 +138,18 @@
         await send("/api/suggestions/new-folders/accept", "POST", { path: suggestion.path });
         return request<DocumentDetail>(`/api/documents/${id}`);
       }
-      const url = `/api/documents/${id}/folders/${suggestion.folder_id}`;
-      return send<DocumentDetail>(accept ? url : `${url}?keep=true`, accept ? "PUT" : "DELETE");
+      return send<DocumentDetail>(`/api/documents/${id}/folders/${suggestion.folder_id}`, accept ? "PUT" : "DELETE");
     }, true);
   }
 
-  // Takes it out of the folder on screen and tells Paperlark not to file it there again; without
-  // any folder left, it goes back to the top level instead of the trash. It then has left the
-  // list on screen, so the pane closes.
-  async function notHere() {
-    if (!here) return;
-    await act(`/folders/${here.folder_id}?keep=true`, "DELETE");
+  function move(target: string) {
+    return target === TOP ? act("", "PATCH", { folder_id: null }) : act(`/folders/${target}`, "PUT");
+  }
+
+  // Back into the inbox: Paperlark names and sorts it again, never into the folder it leaves.
+  // It then has left the list on screen, so the pane closes.
+  async function sortAgain() {
+    await change(() => send<DocumentDetail>(`/api/documents/${id}`, "PATCH", { inbox: true }), true);
     if (!error) onClose();
   }
 
@@ -195,10 +206,10 @@
     <div class="preview">
       {#if preview === "image" && onView}
         <button class="enlarge" aria-label={m.documents_pane_full_screen_label({ name: detail.filename })} title={m.documents_pane_full_screen()} onclick={onView}>
-          <img src={`/api/documents/${detail.id}/preview`} alt="" />
+          <img src={`/api/documents/${detail.id}/preview?v=${detail.revision}`} alt="" />
         </button>
       {:else if preview === "image"}
-        <img src={`/api/documents/${detail.id}/preview`} alt={m.documents_pane_preview_of({ name: detail.filename })} />
+        <img src={`/api/documents/${detail.id}/preview?v=${detail.revision}`} alt={m.documents_pane_preview_of({ name: detail.filename })} />
       {:else if text !== null}
         <pre class="text">{text}</pre>
       {:else}
@@ -213,21 +224,19 @@
     <div class="actions">
       <Button variant="secondary" icon={Download} href={`/api/documents/${detail.id}/download`}>{m.common_download()}</Button>
       {#if !detail.deleted_at}
-        {#if addable.length}
+        {#if movable.length}
           <Picker
             label={m.documents_folders()}
-            text={photo ? m.documents_pane_move_to_folder() : m.documents_pane_add_to_folder()}
-            icon={photo ? FolderInput : FolderPlus}
+            text={m.documents_pane_move_to_folder()}
+            icon={FolderInput}
             placeholder={m.documents_pane_search_folders()}
             disabled={busy}
-            options={addable}
-            onPick={(folderId) => void act(`/folders/${folderId}`, "PUT")}
+            options={movable}
+            onPick={(target) => void move(target)}
           />
         {/if}
         {#if here}
-          <Button variant="secondary" icon={FolderMinus} disabled={busy} onclick={notHere}>
-            {m.documents_pane_not_belong({ name: folderStore.byId(here.folder_id)?.name ?? "" })}
-          </Button>
+          <Button variant="secondary" icon={Inbox} disabled={busy} onclick={sortAgain}>{m.documents_pane_sort_again()}</Button>
         {/if}
         <Button variant="secondary" icon={Trash} disabled={busy} onclick={() => act("", "DELETE")}>{m.documents_pane_move_to_trash()}</Button>
       {:else}
@@ -239,13 +248,18 @@
       <Note>{photo ? m.documents_pane_analyzing_photo() : m.documents_pane_analyzing_document()}</Note>
     {/if}
 
-    {#if detail.facts.length}
+    {#if detail.facts.length || detail.revision > 1}
       <Section heading={m.documents_pane_details()}>
         <dl class="facts">
           {#each detail.facts as fact (fact.key)}
             <dt>{factLabel(fact)}</dt>
             <dd>{factValue(fact)}</dd>
           {/each}
+          <!-- Only once there is more than one: every document starts as version 1. -->
+          {#if detail.revision > 1}
+            <dt>{m.documents_pane_version()}</dt>
+            <dd>{detail.revision}</dd>
+          {/if}
         </dl>
       </Section>
     {/if}
@@ -261,22 +275,17 @@
         <p class="place">{m.documents_pane_in_trash_since({ date: formatDate(detail.deleted_at, "long") })}</p>
       {:else if detail.inbox}
         <p class="place">{m.documents_pane_in_inbox()}</p>
-      {:else if !folders.length}
+      {:else if !place}
         <p class="place">{m.documents_pane_in_no_folder({ root: folderStore.rootName })}</p>
-      {:else if photo}
-        <p class="place">{where(folders[0].path)}</p>
       {:else}
-        <ul class="places">
-          {#each folders as item (item.folder_id)}
-            <li class="entry">
-              <span class="place">{where(item.path)}</span>
-              <Note size="caption">
-                {item.kind === "manual" ? m.documents_pane_filed_by_you() : item.reason ? m.documents_pane_filed_by_paperlark_because({ reason: item.reason }) : m.documents_filed_by_paperlark()}
-                {#if item.filename !== detail.filename} · {m.documents_pane_named_here({ name: item.filename })}{/if}
-              </Note>
-            </li>
-          {/each}
-        </ul>
+        <div class="entry">
+          <span class="place">{where(place.path)}</span>
+          {#if !photo}
+            <Note size="caption">
+              {detail.placed_by === "user" ? m.documents_pane_filed_by_you() : detail.reason ? m.documents_pane_filed_by_paperlark_because({ reason: detail.reason }) : m.documents_filed_by_paperlark()}
+            </Note>
+          {/if}
+        </div>
       {/if}
     </Section>
 
@@ -326,7 +335,6 @@
   .facts dt { color: var(--color-muted); }
   .facts dd { margin: 0; overflow-wrap: anywhere; }
   .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
-  .places { display: grid; gap: .6rem; }
   .entry { min-width: 0; flex: 1; display: grid; gap: .15rem; }
   .place { margin: 0; font-size: var(--type-small); }
   .suggestions { display: grid; gap: .5rem; }

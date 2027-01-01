@@ -304,10 +304,14 @@
           {#each documents as item (item.id)}
             <li>
               <ListRow selected={item.id === selected} onclick={() => select(item.id === selected ? null : item.id)}>
-                <FileText size={20} aria-hidden="true" />
+                {#if uploads.versionOf(item.id)?.state === "failed"}<CircleAlert size={20} aria-hidden="true" />{:else if uploads.versionOf(item.id)}<Spinner size={20} />{:else}<FileText size={20} aria-hidden="true" />{/if}
                 <span class="name">{item.name}</span>
-                {#if item.membership === "automatic"}<Chip title={item.reason ?? undefined}>{m.documents_filed_by_paperlark()}</Chip>{/if}
-                <span class="meta">{formatDate(item.taken_on ?? item.created_at)}</span>
+                {#if item.placed_by === "paperlark"}<Chip title={item.reason ?? undefined}>{m.documents_filed_by_paperlark()}</Chip>{/if}
+                {#if uploads.versionOf(item.id)}
+                  <span class="progress">{m.documents_new_version({ status: uploadStatus(uploads.versionOf(item.id)!) })}</span>
+                {:else}
+                  <span class="meta">{formatDate(item.taken_on ?? item.created_at)}</span>
+                {/if}
                 <span class="meta size">{formatBytes(item.size_bytes)}</span>
               </ListRow>
             </li>

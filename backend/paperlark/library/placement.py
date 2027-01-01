@@ -104,11 +104,11 @@ def decide_photo(input: PlacementInput) -> Placement:
 
 
 def location(connection: Connection[Row], document: documents.Document) -> str:
-    """Where the document is now, for display: folders, root, inbox, or trash."""
+    """Where the document is now, for display: its folder, root, inbox, or trash."""
     if document.deleted_at is not None:
         return "trash"
     if document.inbox:
         return "inbox"
-    paths = {folder.id: folder.path for folder in folders.all_folders(connection)}
-    current = sorted(paths[item] for item in documents.active_folder_ids(connection, document.id))
-    return ", ".join(current) if current else "root"
+    if document.folder_id is None:
+        return "root"
+    return folders.path_of(connection, document.folder_id)
