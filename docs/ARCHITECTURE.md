@@ -89,12 +89,14 @@ production-ready application:
   verified byte-identical originals; afterwards it removes the incoming file.
   Permanently failed uploads move to `data/tenants/<tenant-id>/failed/uploads/`;
   the worker cleans up leftovers after crashes.
-  Step 3 reads technical image, PDF, and text metadata and creates limited
+  Step 3 reads technical image, PDF, Office, email, e-invoice, EPUB, and text
+  metadata and creates limited
   JPEG or plain-text previews next to the archived original, without OCR or
   model calls. From here on the pipelines of the two libraries diverge
   (`pipeline/steps/__init__.py`): documents read text per page in step 4 (PDF
-  text layer directly, images and PDF pages without a text layer via the
-  vision model, text and HTML decoded), determine document type, date,
+  text layer directly, Office documents and RTF via a temporary PDF converted
+  by LibreOffice, images and PDF pages without a text layer via the
+  vision model, text, HTML, email, e-invoice, and EPUB decoded), determine document type, date,
   attributes (including the partner), tags, and a file name with a text model
   in step 5, are registered in a folder, the root, or the inbox in step 6,
   and, from the inbox, are sorted into the folder that fits in step 7
@@ -182,7 +184,9 @@ neither file category, date, person, company, nor a subject. The first two
 hash characters yield 256 technical directories. Each tenant has its own
 directory; archive paths in the database are relative to it. The archive
 extension and the derived files present depend on the detected format and on
-processing; not every file has a preview. The original name including
+processing; not every file has a preview. Converted formats (Office, RTF)
+store only their original and the preview; the PDF converted from them
+exists only temporarily in the worker. The original name including
 extension is stored in the metadata.
 
 The hash is not the identity of the logical file entry. The current model
@@ -332,18 +336,28 @@ inputs share only the original and technical data; every run analyzes anew.
 Improved OCR or a model change requires a new run; targeted reprocessing does
 not exist yet.
 
-Accepted are PDF, the common image formats, and text and HTML, with at most
-50 MiB per upload, 200 pages per PDF or TIFF, and 210 megapixels per image or page. Further formats
-are enabled only with a working extractor and tests, planned in this order:
-OOXML and OpenDocument (DOCX, XLSX, PPTX, ODT, ODS, ODP) as well as XRechnung
-and ZUGFeRD/Factur-X (embedded invoice XML read in structured form), then
-older Office formats, RTF, and Apple iWork.
-Parsers and converters should run isolated and never execute macros, scripts,
-or external references. Emails with attachments and general archive files
-should, after safe detection, go unchanged directly to `failed`, without a
-model call or exhausted retries. ZIP-based document formats and embedded
-ZUGFeRD invoice XML are to be distinguished from these. Step 1 already
-implements this.
+Accepted are PDF, the common image formats (including AVIF and JPEG XL),
+Office documents (DOCX, XLSX, PPTX, ODT, ODS, ODP, DOC, XLS, PPT) and RTF,
+single emails (EML, MSG), XRechnung e-invoices, EPUB, and text and HTML,
+with at most 50 MiB per upload, 200 pages per PDF, TIFF, or converted Office
+document, and 210 megapixels per image or page. Camera RAW images (DNG and
+common manufacturer formats) are accepted only in the media library and read
+through their embedded JPEG preview. Formats listed here but not yet in step 1
+are enabled only with a working extractor and tests ([PIPELINE.md](PIPELINE.md)
+describes the target).
+
+Office documents and RTF are converted to PDF in a temporary folder with
+LibreOffice (headless, in the worker image), then read like a PDF; the PDF is
+not kept. Emails become one document from their headers and mail text, with
+the attachments listed by name, type, and size but not read. XRechnung XML is
+turned into labelled text and analysed like any other text; a PDF with
+embedded ZUGFeRD/Factur-X XML is treated as an ordinary PDF.
+Parsers and converters run isolated and never execute macros, scripts,
+or external references. Archive files (ZIP, 7z, RAR, …), mailboxes with
+several emails, password-protected files, other XML, and Apple iWork files
+go unchanged directly to `failed` after safe detection, without a
+model call or exhausted retries. ZIP-based document formats (OOXML,
+OpenDocument, EPUB) are told apart from archives by their content.
 
 ### 5.2 Photos
 

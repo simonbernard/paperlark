@@ -3,7 +3,10 @@
 The business flow in pseudocode, readable without programming knowledge. It
 describes what the current code does; technical details such as locks,
 transactions and retry mechanics appear only where they matter for the
-outcome. If this differs from the code, the code wins.
+outcome. If this differs from the code, the code wins – except for the file
+formats in steps 1, 3 and 4: there this document describes the planned scope
+(Office, RTF, email, e-invoice, EPUB, AVIF, JPEG XL, camera RAW), and the
+code follows.
 
 Three terms up front:
 
@@ -131,23 +134,44 @@ The file type is detected from the content, not the extension.
 IF the file is empty:                            reject
 IF it is a PDF:
     IF it is password-protected, damaged, empty or has more than 200 pages: reject
-IF it is a Word, Excel, PowerPoint or OpenOffice document:
-    reject (Paperlark cannot read its content yet)
-IF it is an archive (ZIP, 7z, RAR, …):           reject
-IF it is a legacy Office format, an Outlook message or RTF: reject
+    (a PDF with an embedded e-invoice – ZUGFeRD, Factur-X – is an ordinary
+     PDF; the embedded XML is not read)
+IF it is a ZIP container, told apart by what it contains (not by the extension):
+    Word, Excel, PowerPoint (DOCX, XLSX, PPTX):  accept as Office document
+    OpenDocument (ODT, ODS, ODP):                accept as Office document
+    EPUB e-book:                                 accept as EPUB
+    Apple Pages, Numbers, Keynote:               reject
+    anything else:                               reject as archive
+IF it is another archive (7z, RAR, gzip, tar, …): reject
+IF it is a legacy Office compound file:
+    Word, Excel, PowerPoint 97–2003 (DOC, XLS, PPT): accept as Office document
+    Outlook message (MSG):                       accept as email
+    password-protected (including encrypted DOCX/XLSX/PPTX): reject
+    anything else:                               reject
+IF it is RTF:                                    accept as Office document
 IF it is an image:
     IF the format is unsupported, it is larger than 50 MiB or 210 megapixels,
          or cannot be read completely:            reject
+    supported: JPEG, PNG, HEIF/HEIC, AVIF, JPEG XL, WebP, TIFF, GIF, BMP, MPO
+IF it is a camera RAW image (DNG, CR2/CR3, NEF, ARW, RAF, ORF, RW2, …):
+    IF it has no embedded JPEG preview:          reject
+    IF the file is for Documents:                reject (RAW photos belong in Photos)
 IF it can be read as text (UTF-8, UTF-16 with or without byte order mark,
      otherwise Windows-1252; no binary characters):
-    IF it is an email or XML:                    reject
+    IF it is a single email (EML):               accept as email
+    IF it is a mailbox with several emails (mbox): reject
+    IF it is XML:
+        IF it is an XRechnung (UBL invoice or credit note,
+             or UN/CEFACT Cross Industry Invoice): accept as e-invoice
+        otherwise:                               reject
     IF it starts with HTML tags:                 accept as HTML (only the visible text counts)
     otherwise accept as plain text
-        – this applies equally to Markdown, CSV, JSON, notes etc.;
+        – this applies equally to Markdown, CSV, JSON, calendar (ICS),
+          contacts (VCF), notes etc.;
           they are not distinguished but all read as text
 otherwise (neither a known format nor readable text): reject
 
-IF the file is for Photos and is not an image:   reject
+IF the file is for Photos and is not an image or camera RAW: reject
 
 Principle: only what Paperlark understands in substance is accepted – i.e.
 what it can extract technical data and text from. Everything else is rejected
@@ -181,8 +205,26 @@ THEN delete the file from the incoming folder (it is now a redundant copy)
 Image: size, colours, orientation, capture time and GPS position from the
        image metadata (empty or invalid coordinates are left out),
        preview of the first image, correctly rotated
+Camera RAW: as an image (camera, capture time, GPS position), size of the
+       embedded preview; preview from the embedded JPEG, correctly rotated
 PDF:   page count, page sizes, embedded details (title, author …),
        preview of the first page
+Office document (incl. RTF):
+       converted to PDF in a temporary folder of the worker
+           (LibreOffice without a user interface, its own profile per run,
+            macros and external links never executed, time limit);
+       IF the conversion fails or times out:     fail, no retry
+       IF the result has more than 200 pages:    fail, no retry
+       page count, page sizes and the document's own details (title,
+       author …), preview of the first page;
+       the temporary PDF is deleted – only the original is archived
+Email: sender, recipients, subject, date, message ID, and the attachments'
+       names, types and sizes (attachments themselves are not read);
+       text preview of the mail text
+E-invoice: syntax (UBL or CII) and the specification it states (e.g.
+       XRechnung 3.0); text preview of the readable form (see step 4)
+EPUB:  title, author, language, number of chapters; preview of the cover
+       image if there is one, otherwise a text preview
 Text:  encoding, character and line counts, text preview (the first 4000 characters)
 
 The name the file was uploaded under does not go into this:
@@ -203,6 +245,19 @@ PDF:   take pages with real text directly, plus their filled-in form fields
 Image: pass to the vision model, every page of a TIFF (scans, faxes);
        other formats only their first frame (animation, stereo views and
        depth maps are not pages)
+Office document (incl. RTF):
+       convert to a temporary PDF again (as in step 3) and read it like a PDF:
+       pages with real text directly, pages without text (e.g. an embedded
+       scan) through the vision model
+Email: one page: sender, recipients, date and subject, then the mail text –
+       the plain-text part if there is one, otherwise the visible text of the
+       HTML part – and a list of the attachments (name, type, size);
+       the attachments themselves are not read
+E-invoice: one page: the XML turned into labelled text – seller, buyer,
+       invoice number and date, service period, line items, net, tax and
+       gross amounts, payment details; then on like every other text
+       (attributes come from the text model in step 5, not from the XML fields)
+EPUB:  the visible text of each chapter as one page, in reading order
 Text, HTML: take directly (for HTML only the visible text)
 
 The vision model is instructed to read a document page and returns:
@@ -360,7 +415,8 @@ See Photos, step 7 – the step is the same in both pipelines.
 ### Photos, step 4: Describe photo
 
 ```text
-Pass the first image, correctly rotated, to the vision model.
+Pass the first image, correctly rotated, to the vision model
+    (for a camera RAW its embedded JPEG preview; the RAW data is not developed).
 The vision model is instructed to describe a photo and returns:
     a description in a few sentences, in the tenant's language: subject, scene or occasion, place,
         notable things, people by what they do; a name only for a widely
@@ -477,7 +533,8 @@ uploaded there.
 ```text
 IF the user moves a document to the other library
      (into a folder of the other library, or just switches the library):
-    IF it is to go to Photos and is not an image: reject
+    IF it is to go to Photos and is not an image or camera RAW: reject
+    IF it is to go to Documents and is a camera RAW: reject
 
     move immediately:
         the name stays
