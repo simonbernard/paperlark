@@ -321,6 +321,12 @@ fn a_directory_with_a_deleted_folders_identity_but_none_of_its_documents_is_new(
         .store
         .put_folder("f-haus", "Haus", &identity)
         .unwrap();
+    // Steuer is empty: with its identity (ext4 hands it on at once) Neu would be Steuer renamed.
+    synced
+        .documents
+        .store
+        .put_folder("f-steuer", "Steuer", "none")
+        .unwrap();
 
     let changes = synced.changes();
     assert!(changes.contains(&LocalChange::NewFolder {
@@ -607,16 +613,26 @@ mod random {
             }
         }
 
-        /// Whether the file with this identity is still the base's file of the document it is.
-        /// Another document's identity doesn't count: file systems reuse those of deleted
-        /// files (ext4 at once), and the sync never matches by identity alone.
-        fn in_base(&self, identity: &str, truth: &Truth) -> bool {
+        /// Whether the file at `path` is still the base's file of the document it is: its
+        /// identity and its ID. An identity alone doesn't tell, as for the sync: file systems
+        /// hand on those of deleted files (ext4 at once), also to a file without the ID.
+        fn in_base(&self, library: usize, path: &str, truth: &Truth) -> bool {
             let (Truth::Is(document) | Truth::Maybe(document)) = truth else {
                 return false;
             };
-            self.base
-                .get(document)
-                .is_some_and(|(_, names)| names.iter().any(|name| name.identity == identity))
+            let file = self.path(library, path);
+            let Ok(identity) = paperlark_platform::identity(&file) else {
+                return false;
+            };
+            let marked = matches!(
+                paperlark_platform::document_id(&file),
+                Ok(Some(found)) if &found == document
+            );
+            marked
+                && self
+                    .base
+                    .get(document)
+                    .is_some_and(|(_, names)| names.iter().any(|name| name.identity == identity))
         }
 
         /// Loosens every name of the file with this identity (its hard links) but `except`.
@@ -637,7 +653,7 @@ mod random {
         /// its names alike.
         fn moved(&mut self, library: usize, path: &str, truth: Truth) -> Truth {
             let identity = paperlark_platform::identity(&self.path(library, path)).unwrap();
-            if self.in_base(&identity, &truth) {
+            if self.in_base(library, path, &truth) {
                 return truth;
             }
             self.loosen_file(&identity, None);
@@ -716,7 +732,7 @@ mod random {
                     // Its other names keep the file it had: if that is not the base's, nothing
                     // on disk ties them to the document anymore (the sync would have).
                     let old = paperlark_platform::identity(&target).unwrap();
-                    if !self.in_base(&old, &self.files[&(library, path.clone())]) {
+                    if !self.in_base(library, &path, &self.files[&(library, path.clone())]) {
                         self.loosen_file(&old, Some(&(library, path.clone())));
                     }
                     let temporary = target.with_extension("tmp");
